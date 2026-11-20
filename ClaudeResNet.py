@@ -251,6 +251,7 @@ def main():
     shape_test()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    #device = "cpu"
     print(f"\nTraining {ARCH} on {device}")
 
     model = ARCHS[ARCH](img_channels=3, num_classes=NUM_CLASSES, cifar_stem=CIFAR_STEM).to(device)
