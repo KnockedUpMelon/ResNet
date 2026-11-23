@@ -182,8 +182,8 @@ def get_loaders():
     trainset = torchvision.datasets.CIFAR10(root="./data", train=True, download=True, transform=transform_train)
     testset = torchvision.datasets.CIFAR10(root="./data", train=False, download=True, transform=transform_test)
 
-    trainloader = torch.utils.data.DataLoader(trainset, batch_size=BATCH_SIZE, shuffle=True, num_workers=NUM_WORKERS)
-    testloader = torch.utils.data.DataLoader(testset, batch_size=100, shuffle=False, num_workers=NUM_WORKERS)
+    trainloader = torch.utils.data.DataLoader(trainset, batch_size=BATCH_SIZE, shuffle=True, num_workers=NUM_WORKERS, pin_memory=True, persistent_workers=True)
+    testloader = torch.utils.data.DataLoader(testset, batch_size=100, shuffle=False, num_workers=NUM_WORKERS, pin_memory=True, persistent_workers=True)
     return trainloader, testloader
 
 
@@ -193,7 +193,8 @@ def train_one_epoch(model, loader, criterion, optimizer, device, epoch, num_epoc
 
     pbar = tqdm(loader, desc=f"Epoch {epoch + 1}/{num_epochs} [train]")
     for inputs, labels in pbar:
-        inputs, labels = inputs.to(device), labels.to(device)
+        inputs = inputs.to(device, non_blocking=True)
+        labels = labels.to(device, non_blocking=True)
 
         optimizer.zero_grad()
         outputs = model(inputs)
@@ -216,7 +217,8 @@ def evaluate(model, loader, device):
     correct, total = 0, 0
 
     for inputs, labels in tqdm(loader, desc="           [test] ", leave=False):
-        inputs, labels = inputs.to(device), labels.to(device)
+        inputs = inputs.to(device, non_blocking=True)
+        labels = labels.to(device, non_blocking=True)
         outputs = model(inputs)
         correct += outputs.argmax(1).eq(labels).sum().item()
         total += labels.size(0)
