@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 from PIL import Image
 
 # Reuse the model definitions and settings from your training script
-from ClaudeResNet import ARCHS, ARCH, CIFAR_STEM, NUM_CLASSES
+from ResNetTraining import ARCHS, ARCH, CIFAR_STEM, NUM_CLASSES
 
 CLASSES = ["airplane", "automobile", "bird", "cat", "deer",
            "dog", "frog", "horse", "ship", "truck"]
@@ -19,7 +19,7 @@ transform = transforms.Compose([
 
 def load_model(device):
     model = ARCHS[ARCH](img_channels=3, num_classes=NUM_CLASSES, cifar_stem=CIFAR_STEM)
-    model.load_state_dict(torch.load(f"{ARCH}_cifar10_best.pt", map_location=device))
+    model.load_state_dict(torch.load(f"{ARCH}_cifar10_bestV2.pt", map_location=device))
     return model.to(device).eval()
 
 
