@@ -15,6 +15,10 @@ import json
 import os
 import random
 
+# Workaround for "OMP: Error #15: libiomp5md.dll already initialized" (Windows, mixed pip/conda
+# installs). Must be set BEFORE importing torch / numpy / matplotlib. See notes on a proper fix.
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
@@ -376,13 +380,15 @@ def main():
               f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.2f}%")
 
     print(f"\nBest val accuracy: {best_val_acc:.2f}%")
-    plot_history(train_losses, val_losses, train_accs, val_accs)
 
     # Final, one-time evaluation on the test set with the best (by val) checkpoint
     model.load_state_dict(torch.load(ckpt_path, map_location=device))
     test_loss, test_acc, preds, labels = evaluate(model, test_loader, criterion, device, "[test]")
     print(f"\nTEST accuracy (best-val checkpoint): {test_acc:.2f}%  | test loss: {test_loss:.4f}")
     print_test_report(preds, labels)
+
+    # Plot last, so a problem with plotting can never cost you the results above
+    plot_history(train_losses, val_losses, train_accs, val_accs)
 
 
 if __name__ == "__main__":
