@@ -19,7 +19,7 @@ transform = transforms.Compose([
 
 def load_model(device):
     model = ARCHS[ARCH](img_channels=3, num_classes=NUM_CLASSES, cifar_stem=CIFAR_STEM)
-    model.load_state_dict(torch.load(f"{ARCH}_cifar10_bestV2.pt", map_location=device))
+    model.load_state_dict(torch.load(f"{ARCH}_cifar10_bestV1.pt", map_location=device))
     return model.to(device).eval()
 
 
