@@ -41,7 +41,7 @@ ARCH = "resnet18"          # resnet18, resnet34, resnet50
 NUM_CLASSES = 5            # ratings 0-4
 NUM_EPOCHS = 40
 BATCH_SIZE = 32
-SEED = 42
+SEED = 44
 NUM_WORKERS = 2
 
 PRETRAINED = True          # ImageNet weights (downloaded once)
@@ -57,8 +57,8 @@ USE_CLASS_WEIGHTS = True   # weight the loss by inverse class frequency
 PATIENCE = 12              # early stopping: epochs without improvement in val QWK
 USE_AMP = True             # mixed precision (only active on GPU)
 
-AUGMENT = True            # mild affine + brightness/contrast jitter on the training set
-HFLIP = True              # random horizontal flip; set False if left/right matters for the rating
+AUGMENT = False            # mild affine + brightness/contrast jitter on the training set
+HFLIP = False              # random horizontal flip; set False if left/right matters for the rating
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "dataset")
