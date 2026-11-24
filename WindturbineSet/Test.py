@@ -20,11 +20,15 @@ import torchvision.datasets as datasets
 import torchvision.transforms as transforms
 from PIL import Image
 
-from WindTurbineTrainingTest import ARCHS, ARCH, NUM_CLASSES, DATA_DIR, load_stats, print_test_report, BASE_DIR, DATA_DIR, STATS_JSON
+#from WindTurbineTrainingTest import ARCHS, ARCH, NUM_CLASSES, DATA_DIR, load_stats, print_test_report, BASE_DIR, DATA_DIR, STATS_JSON #For own AI
+from train_resnet_ft import build_model, ARCH, NUM_CLASSES, DATA_DIR, CKPT_PATH, load_stats, print_test_report #from pretrained model
+
+
 
 # ----------------------------- Config -----------------------------
 SPLIT = "test"                      # "test" (final result) or "val"
-CHECKPOINT = os.path.join(BASE_DIR, f"{ARCH}_bestWTV1.pt") #Name of the trained model checkpoint to load (must match the training script)
+#CHECKPOINT = os.path.join(BASE_DIR, f"{ARCH}_bestWTV1.pt") #Name of the trained model checkpoint to load (must match the training script)
+CHECKPOINT = CKPT_PATH #for pretrained model
 BATCH_SIZE = 32
 # -------------------------------------------------------------------
 
@@ -37,11 +41,15 @@ if RESIZE_HW is not None:
 transform = transforms.Compose(_steps + [transforms.ToTensor(), transforms.Normalize((MEAN,), (STD,))])
 
 
-def load_model(device):
-    model = ARCHS[ARCH](img_channels=1, num_classes=NUM_CLASSES)
+#def load_model(device): # For own AI
+#    model = ARCHS[ARCH](img_channels=1, num_classes=NUM_CLASSES)
+#    model.load_state_dict(torch.load(CHECKPOINT, map_location=device))
+#    return model.to(device).eval()
+
+def load_model(device): # Load the trained model from disk and return it in evaluation mode. The model is built with the same architecture as used in training, but without downloading pretrained weights (the weights are loaded from the checkpoint instead).
+    model = build_model(pretrained=False)      # no download needed when loading your own weights
     model.load_state_dict(torch.load(CHECKPOINT, map_location=device))
     return model.to(device).eval()
-
 
 def load_dataset():
     ds = datasets.ImageFolder(os.path.join(DATA_DIR, SPLIT), transform=transform)
