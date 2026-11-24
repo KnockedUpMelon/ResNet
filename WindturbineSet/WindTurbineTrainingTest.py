@@ -43,6 +43,10 @@ DATA_DIR = "dataset"
 STATS_JSON = "mean_std.json"
 HFLIP = True             # random horizontal flip; set False if left/right matters for the rating
 RUN_SHAPE_TEST = False   # forward-pass sanity check of all ResNet variants (slow on CPU)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "dataset")
+STATS_JSON = os.path.join(BASE_DIR, "mean_std.json")
 # -------------------------------------------------------------------
 
 
@@ -359,7 +363,7 @@ def main():
 
     train_losses, val_losses, train_accs, val_accs = [], [], [], []
     best_val_acc = 0.0
-    ckpt_path = f"{ARCH}_best.pt"
+    ckpt_path = os.path.join(BASE_DIR, f"{ARCH}_best.pt")
 
     for epoch in range(NUM_EPOCHS):
         train_loss, train_acc = train_one_epoch(model, train_loader, criterion, optimizer, device, epoch, NUM_EPOCHS)
