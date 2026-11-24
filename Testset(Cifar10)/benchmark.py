@@ -1,6 +1,6 @@
 import time
 import torch
-from ClaudeResNet import ResNet18, get_loaders
+from ResNetTraining import ResNet18, get_loaders
 
 def main():
     print("torch:", torch.__version__)
