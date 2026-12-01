@@ -8,7 +8,7 @@ from torchinfo import summary
 from tqdm import tqdm
 
 # ----------------------------- Config -----------------------------
-ARCH = "resnet18"        # resnet18, resnet34, resnet50, resnet101, resnet152
+ARCH = "resnet50"        # resnet18, resnet34, resnet50, resnet101, resnet152
 NUM_CLASSES = 10         # CIFAR-10
 NUM_EPOCHS = 10
 BATCH_SIZE = 128

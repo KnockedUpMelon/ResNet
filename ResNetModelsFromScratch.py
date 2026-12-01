@@ -116,7 +116,7 @@ def test():
     y = net(x)
     print(y.shape)
     #summary(net, input_size=(1, 3, 224, 224))
-test()
+#test()
 
 ##-----------------New stuff for training--------------------##
 #https://www.geeksforgeeks.org/deep-learning/resnet18-from-scratch-using-pytorch/
