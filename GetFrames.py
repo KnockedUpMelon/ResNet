@@ -25,10 +25,10 @@ while(True):
     ret,frame = cam.read()
 
     if ret:
-        if (currentframe%28==0 or (currentframe+13)%28==0 or (currentframe-13)%28==0):
+        #if (currentframe%28==0 or (currentframe+13)%28==0 or (currentframe-13)%28==0):
             # if video is still left continue creating images
-            name = os.path.join(folder, f'{currentframe}.jpg')
-            print ('Creating...' + name)
+        name = os.path.join(folder, f'{currentframe}.jpg')
+        print ('Creating...' + name)
 
         # writing the extracted images
         cv2.imwrite(name, frame)
