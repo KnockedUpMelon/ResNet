@@ -50,7 +50,7 @@ BATCH_SIZE = 32
 SEED = 42
 NUM_WORKERS = 2
 
-PRETRAINED = True          # ImageNet weights (downloaded once)
+PRETRAINED = False         # ImageNet weights (downloaded once)
 WEIGHTS_PATH = None        # optional local .pth with torchvision weights, for offline use
 FREEZE_EPOCHS = 3          # train only the new head for this many epochs first (0 = never freeze)
 

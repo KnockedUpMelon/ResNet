@@ -13208,3 +13208,6 @@ WindturbineSet/datasetVid0/val/4/901.jpg
 WindturbineSet/dataset/val/0/frame_000392_BV2.png
 WindturbineSet/dataset/val/4/frame_000700.png
 WindturbineSet/dataset/val/4/frame_000896.png
+WindturbineSet/augmentation_examples.png
+WindturbineSet/Models/DataaugmentationV2/Pretrained/augmentation_examples.png
+WindturbineSet/Models/DataaugmentationV2/Not pretrained/augmentation_examples.png
