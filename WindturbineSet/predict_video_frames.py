@@ -25,7 +25,7 @@ from PIL import Image
 from train_resnet_ft import build_model, CKPT_PATH, NUM_CLASSES, BASE_DIR, load_stats
 
 # ----------------------------- Config -----------------------------
-FRAMES_DIR = os.path.join(r"C:\\Users\\miaol\\Documents\\reblade-data\\BladeVideos", "data")        # folder with all frames of the video
+FRAMES_DIR = os.path.join(r"C:\\Users\\miaol\\Documents\\reblade-data\\BladeVideos", "data2")        # folder with all frames of the video
 CHECKPOINT = CKPT_PATH                                # or an explicit path to a .pt file
 OUTPUT_CSV = os.path.join(BASE_DIR, "frame_predictions.csv")
 OUTPUT_PNG = os.path.join(BASE_DIR, "frame_predictions.png")

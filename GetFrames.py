@@ -4,8 +4,8 @@
 import cv2
 import os
 # Read the video from specified path
-folder="/home/knockedupmelon/Documents/Backup/Bærbar/reblade-data/BladeVideos/data"
-video="/home/knockedupmelon/Documents/Backup/Bærbar/reblade-data/BladeVideos/BladeVideo0.mp4"
+folder="C:\\Users\\miaol\\Documents\\reblade-data\\BladeVideos\\data2"
+video="C:\\Users\\miaol\\Documents\\reblade-data\\BladeVideos\\BladeVideo2.mp4"
 
 cam = cv2.VideoCapture(video)
 
