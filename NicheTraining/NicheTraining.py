@@ -83,7 +83,7 @@ PATIENCE = 20              # early stopping: epochs without improvement of the s
 AUGMENT = True
 HFLIP = True               # set False if left/right matters for the rating
 VFLIP = True               # set False if up/down matters for the rating
-CROP_SCALE = (0.6, 1.0)    # fraction of the image kept by the random crop; raise the lower bound
+CROP_SCALE = (0.8, 1.0)    # fraction of the image kept by the random crop; raise the lower bound
                            # (e.g. 0.8) if crops start cutting the damage out of the picture
 CROP_RATIO = (0.8, 1.25)
 ROTATION_DEG = 30
