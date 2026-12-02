@@ -1,7 +1,7 @@
 """
 Fine-tuning a pretrained ResNet on the small custom grayscale dataset (ratings 0-4).
 
-Training setup:
+Training setup (unchanged):
   - ImageNet-pretrained torchvision ResNet (1-channel adapted, new 5-class head with dropout)
   - differential learning rates (small for the backbone, larger for the new head), AdamW
   - backbone frozen for the first few epochs, then unfrozen
@@ -47,7 +47,7 @@ ARCH = "resnet18"          # resnet18, resnet34, resnet50
 NUM_CLASSES = 5            # ratings 0-4
 NUM_EPOCHS = 40
 BATCH_SIZE = 32
-SEED = 42
+SEED = 44
 NUM_WORKERS = 2
 
 PRETRAINED = True          # ImageNet weights (downloaded once)
@@ -75,7 +75,8 @@ P_ROTATE = 0.5
 P_BLUR = 0.3
 P_NOISE = 0.3
 NOISE_SIGMA = 0.03
-P_ERASE = 0.3
+P_ERASE = 0.0              # random erasing is OFF: a patch can hide the damage that decides the rating.
+                           # If you turn it on, patches are filled with the dataset's mean gray, not black.
 ERASE_SCALE = (0.02, 0.10)
 BRIGHTNESS = 0.3
 CONTRAST = 0.3
@@ -148,15 +149,17 @@ def build_train_transform(mean, std, resize_hw, out_hw):
     if VFLIP:
         steps.append(v2.RandomVerticalFlip())
     steps += [
-        v2.RandomApply([v2.RandomRotation(ROTATION_DEG)], p=P_ROTATE),
+        # rotation corners are filled with the dataset's mean gray instead of black
+        v2.RandomApply([v2.RandomRotation(ROTATION_DEG, fill=int(round(mean * 255)))], p=P_ROTATE),
         v2.RandomApply([v2.GaussianBlur(5, sigma=(0.1, 2.0))], p=P_BLUR),
         v2.ColorJitter(brightness=BRIGHTNESS, contrast=CONTRAST),   # saturation/hue are irrelevant in grayscale
         v2.ToImage(),
         v2.ToDtype(torch.float32, scale=True),
         v2.RandomApply([v2.GaussianNoise(sigma=NOISE_SIGMA)], p=P_NOISE),
-        v2.RandomErasing(p=P_ERASE, scale=ERASE_SCALE, value=0),    # forces use of more than one region
-        v2.Normalize((mean,), (std,)),
     ]
+    if P_ERASE > 0:                                                 # off by default, see config
+        steps.append(v2.RandomErasing(p=P_ERASE, scale=ERASE_SCALE, value=mean))
+    steps.append(v2.Normalize((mean,), (std,)))
     return v2.Compose(steps)
 
 
@@ -491,7 +494,7 @@ def main():
         {"params": head_params, "lr": LR_HEAD},
     ], weight_decay=WEIGHT_DECAY)
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=NUM_EPOCHS)
-    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     freeze = PRETRAINED and FREEZE_EPOCHS > 0
     if freeze:
