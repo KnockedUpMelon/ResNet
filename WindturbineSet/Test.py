@@ -21,7 +21,7 @@ import torchvision.transforms as transforms
 from PIL import Image
 
 #from WindTurbineTrainingTest import ARCHS, ARCH, NUM_CLASSES, DATA_DIR, load_stats, print_test_report, BASE_DIR, DATA_DIR, STATS_JSON #For own AI
-from train_resnet_ft import build_model, ARCH, NUM_CLASSES, DATA_DIR, CKPT_PATH, load_stats, print_test_report #from pretrained model
+from TrainingWithDataAugmentation import build_model, ARCH, NUM_CLASSES, DATA_DIR, CKPT_PATH, load_stats, print_test_report #from pretrained model
 
 
 

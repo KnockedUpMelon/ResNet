@@ -1,7 +1,7 @@
 """
 Fine-tuning a pretrained ResNet on the small custom grayscale dataset (ratings 0-4).
 
-Training setup (unchanged):
+Training setup:
   - ImageNet-pretrained torchvision ResNet (1-channel adapted, new 5-class head with dropout)
   - differential learning rates (small for the backbone, larger for the new head), AdamW
   - backbone frozen for the first few epochs, then unfrozen
@@ -47,7 +47,7 @@ ARCH = "resnet18"          # resnet18, resnet34, resnet50
 NUM_CLASSES = 5            # ratings 0-4
 NUM_EPOCHS = 40
 BATCH_SIZE = 32
-SEED = 44
+SEED = 42
 NUM_WORKERS = 2
 
 PRETRAINED = True          # ImageNet weights (downloaded once)
@@ -79,6 +79,12 @@ P_ERASE = 0.3
 ERASE_SCALE = (0.02, 0.10)
 BRIGHTNESS = 0.3
 CONTRAST = 0.3
+
+# --- Example images that show what the augmentation does (only when AUGMENT = True) ---
+SAVE_AUG_EXAMPLES = True   # grid: each row = original image followed by several augmented versions
+AUG_GRID_IMAGES = 6        # number of source images (rows) in the grid
+AUG_GRID_VERSIONS = 5      # augmented versions per source image
+EXPORT_EPOCH_IMAGES = False  # also save every augmented training image of one epoch as its own PNG
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "dataset")
@@ -188,8 +194,10 @@ def get_loaders(mean, std, resize_hw):
             raise SystemExit(f"'{name}' split has class folders {ds.classes}, expected {expected}. "
                              f"A rating is missing from this split; re-split the data or merge ratings.")
 
+    split_info = {}
     for name, ds in sets.items():
         counts = np.bincount(ds.targets, minlength=NUM_CLASSES).tolist()
+        split_info[name] = counts
         print(f"{name:5s}: {len(ds):4d} images, per rating {counts}")
 
     kw = dict(batch_size=BATCH_SIZE, num_workers=NUM_WORKERS, pin_memory=True,
@@ -200,7 +208,7 @@ def get_loaders(mean, std, resize_hw):
         torch.utils.data.DataLoader(sets["test"], shuffle=False, **kw),
     )
     train_counts = np.bincount(sets["train"].targets, minlength=NUM_CLASSES)
-    return loaders, train_counts
+    return loaders, train_counts, split_info
 
 
 def quadratic_weighted_kappa(preds, labels, n=NUM_CLASSES):
@@ -292,6 +300,133 @@ def print_test_report(preds, labels):
     print(f"Predictions within +/-1 of the true rating: {within1:.1f}%")
 
 
+def save_augmentation_examples(train_ds, mean, std, resize_hw):
+    """
+    Demonstrates the augmentation using the real training transform.
+      - augmentation_examples.png: one row per source image = original, then several augmented versions
+      - augmentation_epoch_examples/ (if EXPORT_EPOCH_IMAGES): one augmented version of every training
+        image, i.e. exactly what the model sees in one epoch, named <index>_rating<label>.png
+    Random state is restored afterwards, so this does not change how training itself runs.
+    """
+    from torchvision.utils import save_image
+
+    out_hw = get_output_hw(resize_hw)
+    orig_tf = transforms.Compose([transforms.Grayscale(num_output_channels=1),
+                                  transforms.Resize(out_hw), transforms.ToTensor()])
+
+    def undo_norm(x):
+        return (x * std + mean).clamp(0, 1)
+
+    py_state = random.getstate()
+    with torch.random.fork_rng():
+        torch.manual_seed(0)
+        random.seed(0)
+
+        idxs = random.sample(range(len(train_ds)), min(AUG_GRID_IMAGES, len(train_ds)))
+        rows = []
+        for i in idxs:
+            with Image.open(train_ds.samples[i][0]) as im:
+                rows.append(orig_tf(im))
+            rows.extend(undo_norm(train_ds[i][0]) for _ in range(AUG_GRID_VERSIONS))
+        grid_path = os.path.join(BASE_DIR, "augmentation_examples.png")
+        save_image(torch.stack(rows), grid_path, nrow=AUG_GRID_VERSIONS + 1, padding=4, pad_value=1.0)
+        print(f"Saved augmentation examples to {grid_path} (first column = original)")
+
+        if EXPORT_EPOCH_IMAGES:
+            out_dir = os.path.join(BASE_DIR, "augmentation_epoch_examples")
+            os.makedirs(out_dir, exist_ok=True)
+            for i in range(len(train_ds)):
+                x, label = train_ds[i]
+                save_image(undo_norm(x), os.path.join(out_dir, f"{i:04d}_rating{label}.png"))
+            print(f"Saved {len(train_ds)} augmented images (one epoch) to {out_dir}/")
+    random.setstate(py_state)
+
+
+def save_test_report(preds, labels, test_loss, best_qwk, split_info, class_weights, path):
+    """One image with the confusion matrix on the left and all printed numbers/settings on the right."""
+    n = NUM_CLASSES
+    cm = np.zeros((n, n), dtype=int)
+    for t, p in zip(labels, preds):
+        cm[t, p] += 1
+    acc, mae, qwk = summarize(preds, labels)
+    within1 = (np.abs(preds - labels) <= 1).mean() * 100
+
+    fig, (ax_cm, ax_txt) = plt.subplots(1, 2, figsize=(15, 6.5), gridspec_kw={"width_ratios": [1, 1.15]})
+
+    ax_cm.imshow(cm, cmap="Blues")
+    thresh = cm.max() / 2 if cm.max() > 0 else 0
+    for i in range(n):
+        for j in range(n):
+            ax_cm.text(j, i, str(cm[i, j]), ha="center", va="center", fontsize=14,
+                       color="white" if cm[i, j] > thresh else "black")
+    ax_cm.set_xticks(range(n))
+    ax_cm.set_yticks(range(n))
+    ax_cm.set_xlabel("Predicted rating")
+    ax_cm.set_ylabel("True rating")
+    ax_cm.set_title("Test confusion matrix")
+
+    lines = [
+        f"TEST RESULTS (best-val checkpoint)",
+        f"  Test loss:                  {test_loss:.4f}",
+        f"  Accuracy:                   {acc:.2f}%",
+        f"  Quadratic weighted kappa:   {qwk:.3f}",
+        f"  Mean absolute error:        {mae:.3f} rating steps",
+        f"  Within +/-1 of true rating: {within1:.1f}%",
+        f"  Best val QWK:               {best_qwk:.3f}",
+        "",
+        "DATA (images per rating 0-%d)" % (n - 1),
+    ]
+    for name in ("train", "val", "test"):
+        c = split_info[name]
+        lines.append(f"  {name:<5s} {sum(c):>4d} total  {c}")
+    if class_weights is not None:
+        lines.append(f"  class weights: {[round(float(x), 2) for x in class_weights]}")
+    lines += [
+        "",
+        "SETTINGS",
+        f"  {ARCH}, pretrained={PRETRAINED}, epochs<={NUM_EPOCHS}, batch={BATCH_SIZE}, seed={SEED}",
+        f"  lr backbone/head: {LR_BACKBONE} / {LR_HEAD}, weight decay {WEIGHT_DECAY}",
+        f"  frozen epochs {FREEZE_EPOCHS}, dropout {DROPOUT}, label smoothing {LABEL_SMOOTHING}",
+        f"  augmentation: {'ON' if AUGMENT else 'OFF'}",
+    ]
+    if AUGMENT:
+        lines += [
+            f"    crop scale {CROP_SCALE}, hflip {HFLIP}, vflip {VFLIP}",
+            f"    rotation {ROTATION_DEG} deg (p={P_ROTATE}), blur p={P_BLUR}",
+            f"    brightness/contrast {BRIGHTNESS}/{CONTRAST}, noise p={P_NOISE}, erase p={P_ERASE}",
+        ]
+    ax_txt.axis("off")
+    ax_txt.text(0, 1, "\n".join(lines), va="top", ha="left", family="monospace", fontsize=10)
+
+    fig.tight_layout()
+    fig.savefig(path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved test report image to {path}")
+
+
+def save_epoch_log(history, path):
+    """Image of the per-epoch table that is printed during training (best epoch by val QWK highlighted)."""
+    cols = ["Epoch", "Train loss", "Train acc %", "Val loss", "Val acc %", "Val MAE", "Val QWK"]
+    rows = [[r["epoch"], f"{r['train_loss']:.4f}", f"{r['train_acc']:.2f}", f"{r['val_loss']:.4f}",
+             f"{r['val_acc']:.2f}", f"{r['val_mae']:.3f}", f"{r['val_qwk']:.3f}"] for r in history]
+    best = int(np.argmax([r["val_qwk"] for r in history]))
+
+    fig, ax = plt.subplots(figsize=(10, 0.32 * (len(rows) + 1) + 1.0))
+    ax.axis("off")
+    tbl = ax.table(cellText=rows, colLabels=cols, loc="center", cellLoc="center")
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(9)
+    tbl.scale(1, 1.3)
+    for c in range(len(cols)):
+        tbl[0, c].set_facecolor("#dddddd")
+        tbl[best + 1, c].set_facecolor("#cfe8cf")
+    ax.set_title(f"Training log (green = best val QWK, epoch {history[best]['epoch']})")
+
+    fig.savefig(path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved epoch log image to {path}")
+
+
 def plot_history(train_losses, val_losses, train_accs, val_accs, val_qwks):
     plt.figure(figsize=(16, 5))
 
@@ -336,9 +471,13 @@ def main():
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Parameters: {n_params:,}")
 
-    (train_loader, val_loader, test_loader), train_counts = get_loaders(mean, std, resize_hw)
+    (train_loader, val_loader, test_loader), train_counts, split_info = get_loaders(mean, std, resize_hw)
+
+    if AUGMENT and SAVE_AUG_EXAMPLES:
+        save_augmentation_examples(train_loader.dataset, mean, std, resize_hw)
 
     weight = None
+    w = None
     if USE_CLASS_WEIGHTS:
         w = train_counts.sum() / (NUM_CLASSES * np.maximum(train_counts, 1))
         weight = torch.tensor(w, dtype=torch.float32, device=device)
@@ -359,6 +498,7 @@ def main():
         set_backbone_trainable(model, False)
 
     train_losses, val_losses, train_accs, val_accs, val_qwks = [], [], [], [], []
+    history = []
     best_qwk, epochs_without_improvement = -float("inf"), 0
 
     for epoch in range(NUM_EPOCHS):
@@ -378,6 +518,8 @@ def main():
         train_accs.append(train_acc)
         val_accs.append(val_acc)
         val_qwks.append(val_qwk)
+        history.append(dict(epoch=epoch + 1, train_loss=train_loss, train_acc=train_acc,
+                            val_loss=val_loss, val_acc=val_acc, val_mae=val_mae, val_qwk=val_qwk))
 
         if val_qwk > best_qwk:
             best_qwk = val_qwk
@@ -404,6 +546,11 @@ def main():
     test_loss, preds, labels = evaluate(model, test_loader, criterion, device, use_amp, "[test]")
     print(f"\nTEST results (best-val checkpoint), test loss {test_loss:.4f}")
     print_test_report(preds, labels)
+
+    # Save the printed results as images (before plotting, so a plotting problem can't cost you these)
+    save_test_report(preds, labels, test_loss, best_qwk, split_info, w,
+                     os.path.join(BASE_DIR, f"test_report_ft_{RUN_TAG}.png"))
+    save_epoch_log(history, os.path.join(BASE_DIR, f"epoch_log_ft_{RUN_TAG}.png"))
 
     # Plot last, so a plotting problem can never cost you the results above
     plot_history(train_losses, val_losses, train_accs, val_accs, val_qwks)
