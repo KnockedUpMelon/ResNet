@@ -29,14 +29,14 @@ import pandas as pd
 from PIL import Image
 
 # ----------------------------- Config -----------------------------
-TABLE_PATH = "/home/knockedupmelon/Documents/GitHub/ResNet/WindturbineSet/frame_predictions.csv" #for viggos laptop
-#TABLE_PATH = "C:\\Users\\miaol\\Documents\\reblade-data\\REBLADE_Rated_Images\\REBLADE_Rated_Images\\ratings.csv" #for stationary PC
+#TABLE_PATH = "/home/knockedupmelon/Documents/GitHub/ResNet/WindturbineSet/frame_predictions.csv" #for viggos laptop
+TABLE_PATH = "C:\\Users\\miaol\\Documents\\Programmering\\ResNet\\WindturbineSet\\frame_predictions.csv" #for stationary PC
 SHEET_NAME = 0                 # only used for Excel files
 HAS_HEADER = True              # True if it has a header row
 IMAGE_COL = "frame_file"            # column names (used as names if HAS_HEADER = False)
 RATING_COL = "predicted_rating"
-IMAGES_DIR = "/home/knockedupmelon/Documents/Backup/Bærbar/reblade-data/BladeVideos/data/" #for viggos laptop
-#IMAGES_DIR = "C:\\Users\\miaol\\Documents\\reblade-data\\REBLADE_Rated_Images\\REBLADE_Rated_Images" # for stationary PC
+#IMAGES_DIR = "/home/knockedupmelon/Documents/Backup/Bærbar/reblade-data/BladeVideos/data/" #for viggos laptop
+IMAGES_DIR = "C:\\Users\\miaol\\Documents\\reblade-data\\BladeVideos\\data" # for stationary PC
 OUTPUT_DIR = "dataset"
 
 # Keep all variants of one frame together. The regex's first group is the frame ID.
