@@ -1,244 +1,214 @@
 """
-Split a labeled image set (listed in a CSV/Excel file) into train / val / test folders.
+Builds dataset/train|val|test/<rating>/<image> from a CSV of image names and damage ratings.
 
-Variants of the same source frame (frame_000028.png, frame_000028_BV1.png, ...) are kept
-together in the same split, to avoid near-duplicate images leaking between train and test.
+Each rating (class) is split separately, so every class is divided 80% / 10% / 10%
+(rounded to whole images). Images are COPIED, so your originals stay untouched.
 
-Output layout (compatible with torchvision.datasets.ImageFolder):
-
-    OUTPUT_DIR/
-        train/0/*.png ... train/4/*.png
-        val/0/...
-        test/0/...
-        unlabeled/              (images without a rating)
-        split_manifest.csv      (which image went where)
-
-Images that cannot be fully decoded (corrupt files) are detected up front, skipped,
-and listed in OUTPUT_DIR/skipped_broken_images.txt.
-
-Requires: pip install pandas pillow   (plus openpyxl only if you use an .xlsx file)
+Edit the paths/column names in the config block, then run:  python split_dataset.py
 """
 
+import csv
+import os
 import random
-import re
 import shutil
-from collections import Counter
-from pathlib import Path
+import sys
+from collections import defaultdict
 
-import pandas as pd
 from PIL import Image
 
 # ----------------------------- Config -----------------------------
-#TABLE_PATH = "/home/knockedupmelon/Documents/GitHub/ResNet/WindturbineSet/frame_predictions.csv" #for viggos laptop
-TABLE_PATH = "C:\\Users\\miaol\\Documents\\Programmering\\ResNet\\WindturbineSet\\frame_predictions.csv" #for stationary PC
-SHEET_NAME = 0                 # only used for Excel files
-HAS_HEADER = True              # True if it has a header row
-IMAGE_COL = "frame_file"            # column names (used as names if HAS_HEADER = False)
-RATING_COL = "predicted_rating"
-#IMAGES_DIR = "/home/knockedupmelon/Documents/Backup/Bærbar/reblade-data/BladeVideos/data/" #for viggos laptop
-IMAGES_DIR = "C:\\Users\\miaol\\Documents\\reblade-data\\BladeVideos\\data" # for stationary PC
-OUTPUT_DIR = "dataset"
+CSV_PATH = r"C:\Users\miaol\Documents\reblade-data\REBLADE_Rated_Images\REBLADE_Rated_Images\ratings.csv"        # CSV with one row per image
+HAS_HEADER = False             # False = the first row is data, not column names
+IMAGE_COL = 0                  # picture name column: position (0 = first column) if no header,
+RATING_COL = 1                 # damage rating column (0-4); use the column NAMES if HAS_HEADER = True
+DELIMITER = None               # None = auto-detect (, ; or tab); set e.g. ";" to force it
+IMAGE_DIR = r"C:\Users\miaol\Documents\reblade-data\REBLADE_Rated_Images\REBLADE_Rated_Images"           # folder containing the pictures
+OUT_DIR = "dataset"            # output folder (must not already exist)
 
-# Keep all variants of one frame together. The regex's first group is the frame ID.
-GROUP_BY_FRAME = True
-GROUP_REGEX = r"^(frame_\d+)"
-
-VALID_RATINGS = {0, 1, 2, 3, 4}
-TRAIN_FRAC, VAL_FRAC, TEST_FRAC = 0.70, 0.15, 0.15
-SEED = 42
-COPY_UNLABELED = True          # also copy unlabeled images to OUTPUT_DIR/unlabeled
-USE_SYMLINKS = False           # True = symlink instead of copy
+TRAIN_FRAC, VAL_FRAC, TEST_FRAC = 0.8, 0.1, 0.1
+NUM_CLASSES = 5                # ratings 0 .. NUM_CLASSES-1
+SEED = 44                      # same seed -> same split every time
+EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")   # tried if the CSV name has no extension
 # -------------------------------------------------------------------
 
 
-def build_image_index(images_dir: Path):
-    by_name, by_stem = {}, {}
-    for p in images_dir.rglob("*"):
-        if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}:
-            by_name[p.name.lower()] = p
-            by_stem.setdefault(p.stem.lower(), p)
-    return by_name, by_stem
+def read_rows():
+    """Returns a list of (image_name, rating_text) pairs, with or without a header row."""
+    with open(CSV_PATH, newline="", encoding="utf-8-sig") as f:
+        sample = f.read(4096)
+        f.seek(0)
+        if DELIMITER is not None:
+            reader = csv.reader(f, delimiter=DELIMITER)
+        else:
+            try:
+                reader = csv.reader(f, dialect=csv.Sniffer().sniff(sample, delimiters=",;\t"))
+            except csv.Error:
+                reader = csv.reader(f)                # fall back to comma
+        rows = [r for r in reader if any(cell.strip() for cell in r)]    # drop blank lines
+
+    if not rows:
+        sys.exit(f"{CSV_PATH} is empty.")
+
+    img_i, rat_i = IMAGE_COL, RATING_COL
+    if HAS_HEADER:
+        header = [h.strip() for h in rows[0]]
+        rows = rows[1:]
+        try:
+            img_i = header.index(IMAGE_COL) if isinstance(IMAGE_COL, str) else IMAGE_COL
+            rat_i = header.index(RATING_COL) if isinstance(RATING_COL, str) else RATING_COL
+        except ValueError:
+            sys.exit(f"Column name not found in {CSV_PATH}. Columns are: {header}")
+    elif isinstance(img_i, str) or isinstance(rat_i, str):
+        sys.exit("HAS_HEADER is False, so IMAGE_COL and RATING_COL must be column numbers (0 = first column).")
+
+    pairs, short = [], 0
+    for r in rows:
+        if max(img_i, rat_i) >= len(r):
+            short += 1
+            continue
+        pairs.append((r[img_i], r[rat_i]))
+    if short:
+        print(f"WARNING: {short} rows had too few columns and were skipped.")
+
+    print(f"Read {len(pairs)} rows from {CSV_PATH}. First row: image={pairs[0][0]!r}, rating={pairs[0][1]!r}")
+    return pairs
 
 
-def find_image(name, by_name, by_stem):
-    name = str(name).strip()
-    return by_name.get(name.lower()) or by_stem.get(Path(name).stem.lower())
+def find_image(name):
+    path = os.path.join(IMAGE_DIR, name)
+    if os.path.isfile(path):
+        return path
+    for ext in EXTENSIONS:
+        if os.path.isfile(path + ext):
+            return path + ext
+    return None
 
 
-def group_key(name):
-    if GROUP_BY_FRAME:
-        m = re.match(GROUP_REGEX, Path(str(name)).stem, flags=re.IGNORECASE)
-        if m:
-            return m.group(1).lower()
-    return Path(str(name)).stem.lower()
-
-
-def is_readable(path: Path):
-    """Fully decode the image with PIL (what ImageFolder uses). Returns (ok, error message)."""
+def check_decodable(path):
+    """Fully decodes the image (not just the header), so truncated/corrupt files are caught too."""
     try:
         with Image.open(path) as im:
             im.load()
-        return True, ""
-    except Exception as e:
-        return False, f"{type(e).__name__}: {e}"
-
-
-def place(src: Path, dst: Path):
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if USE_SYMLINKS:
-        if dst.exists() or dst.is_symlink():
-            dst.unlink()
-        dst.symlink_to(src.resolve())
-    else:
-        shutil.copy2(src, dst)
+        return None                                   # no error
+    except Exception as e:                            # PIL raises many different error types
+        return f"{type(e).__name__}: {e}"
 
 
 def split_counts(n):
-    """Number of val/test groups for a class of n groups; at least 1 each when n >= 3, always >= 1 for train."""
-    n_val = round(n * VAL_FRAC)
-    n_test = round(n * TEST_FRAC)
-    if n >= 3:
+    """(train, val, test) image counts for a class with n images."""
+    n_val = int(n * VAL_FRAC + 0.5)
+    n_test = int(n * TEST_FRAC + 0.5)
+    if n >= 3:                                        # make sure val and test are never empty
         n_val, n_test = max(n_val, 1), max(n_test, 1)
-    while n_val + n_test >= n and (n_val > 0 or n_test > 0):
-        if n_val >= n_test and n_val > 0:
-            n_val -= 1
-        elif n_test > 0:
-            n_test -= 1
-    return n_val, n_test
-
-
-def load_table():
-    is_csv = Path(TABLE_PATH).suffix.lower() == ".csv"
-    header = 0 if HAS_HEADER else None
-    names = None if HAS_HEADER else [IMAGE_COL, RATING_COL]
-    if is_csv:
-        # sep=None detects comma vs semicolon; utf-8-sig strips Excel's BOM
-        df = pd.read_csv(TABLE_PATH, sep=None, engine="python", encoding="utf-8-sig",
-                         header=header, names=names)
-    else:
-        df = pd.read_excel(TABLE_PATH, sheet_name=SHEET_NAME, header=header, names=names)
-    df.columns = [str(c).strip() for c in df.columns]
-    return df
+    return n - n_val - n_test, n_val, n_test
 
 
 def main():
-    assert abs(TRAIN_FRAC + VAL_FRAC + TEST_FRAC - 1.0) < 1e-9, "Fractions must sum to 1"
-    random.seed(SEED)
+    if abs(TRAIN_FRAC + VAL_FRAC + TEST_FRAC - 1.0) > 1e-9:
+        sys.exit("TRAIN_FRAC + VAL_FRAC + TEST_FRAC must add up to 1.")
+    if os.path.exists(OUT_DIR):
+        sys.exit(f"'{OUT_DIR}' already exists. Rename or delete the old split first so the two don't get mixed.")
 
-    images_dir, out_dir = Path(IMAGES_DIR), Path(OUTPUT_DIR)
-    by_name, by_stem = build_image_index(images_dir)
-    print(f"Found {len(by_name)} image files in '{images_dir}'")
+    # --- read CSV and locate the images ---
+    by_rating = defaultdict(list)
+    seen, missing, bad = {}, [], []
+    corrupt, corrupt_paths = [], set()                # images that exist but cannot be decoded
+    for name, rating_text in read_rows():
+        name = name.strip()
+        try:
+            rating = int(round(float(rating_text.strip().replace(",", "."))))
+        except ValueError:
+            bad.append((name, rating_text))
+            continue
+        if not 0 <= rating < NUM_CLASSES:
+            bad.append((name, rating_text))
+            continue
+        path = find_image(name)
+        if path is None:
+            missing.append(name)
+            continue
+        if path in seen:
+            if seen[path] != rating:
+                sys.exit(f"'{name}' appears more than once with different ratings ({seen[path]} and {rating}).")
+            continue                                  # exact duplicate row, keep one
+        if path in corrupt_paths:
+            continue                                  # already reported
+        error = check_decodable(path)
+        if error is not None:
+            corrupt.append((name, error))
+            corrupt_paths.add(path)
+            continue
+        seen[path] = rating
+        by_rating[rating].append(path)
 
-    df = load_table()
-    if IMAGE_COL not in df.columns or RATING_COL not in df.columns:
-        raise SystemExit(f"Columns not found. Available columns: {list(df.columns)}\n"
-                         f"Edit IMAGE_COL / RATING_COL (or HAS_HEADER) at the top of the script.")
+    if missing:
+        print(f"WARNING: {len(missing)} images from the CSV were not found in '{IMAGE_DIR}' (skipped): {missing[:5]}...")
+    if bad:
+        print(f"WARNING: {len(bad)} rows had an invalid rating (skipped): {bad[:5]}...")
+    if corrupt:
+        print(f"WARNING: {len(corrupt)} images could not be decoded and were skipped:")
+        for name, error in corrupt[:10]:
+            print(f"    {name}: {error}")
+        if len(corrupt) > 10:
+            print(f"    ... and {len(corrupt) - 10} more (all listed in {OUT_DIR}/skipped_images.csv)")
 
-    df = df.dropna(subset=[IMAGE_COL])
-    df[IMAGE_COL] = df[IMAGE_COL].astype(str).str.strip()
-    dupes = df[df.duplicated(IMAGE_COL, keep=False)]
-    if len(dupes):
-        print(f"WARNING: {dupes[IMAGE_COL].nunique()} image names appear more than once; keeping the first.")
-        df = df.drop_duplicates(IMAGE_COL, keep="first")
+    basenames = [os.path.basename(p) for p in seen]
+    if len(set(basenames)) != len(basenames):
+        sys.exit("Two different images share the same file name; rename one so they can share a folder.")
 
-    df["rating_num"] = pd.to_numeric(df[RATING_COL], errors="coerce")
-    labeled = df.dropna(subset=["rating_num"]).copy()
-    unlabeled_rows = df[df["rating_num"].isna()]
+    # --- split every class separately ---
+    rng = random.Random(SEED)
+    assignment = []                                   # (path, rating, split)
+    summary = {}
+    for rating in range(NUM_CLASSES):
+        files = sorted(by_rating.get(rating, []))
+        rng.shuffle(files)
+        n_train, n_val, n_test = split_counts(len(files))
+        if len(files) < 3:
+            print(f"WARNING: rating {rating} has only {len(files)} image(s); val/test will be empty for it.")
+        parts = {"train": files[:n_train],
+                 "val": files[n_train:n_train + n_val],
+                 "test": files[n_train + n_val:]}
+        summary[rating] = {k: len(v) for k, v in parts.items()}
+        for split, items in parts.items():
+            assignment += [(p, rating, split) for p in items]
 
-    bad = labeled[~labeled["rating_num"].isin(VALID_RATINGS)]
-    if len(bad):
-        print(f"WARNING: skipping {len(bad)} rows with ratings outside {sorted(VALID_RATINGS)}:")
-        print(bad[[IMAGE_COL, RATING_COL]].to_string(index=False))
-        labeled = labeled[labeled["rating_num"].isin(VALID_RATINGS)]
-    labeled["rating_num"] = labeled["rating_num"].astype(int)
+    # --- create folders and copy ---
+    for split in ("train", "val", "test"):
+        for rating in range(NUM_CLASSES):
+            os.makedirs(os.path.join(OUT_DIR, split, str(rating)), exist_ok=True)
+    for path, rating, split in assignment:
+        shutil.copy2(path, os.path.join(OUT_DIR, split, str(rating), os.path.basename(path)))
 
-    labeled["path"] = labeled[IMAGE_COL].apply(lambda n: find_image(n, by_name, by_stem))
-    missing = labeled[labeled["path"].isna()]
-    if len(missing):
-        print(f"WARNING: {len(missing)} labeled rows have no matching image file (skipped):")
-        print(missing[IMAGE_COL].to_string(index=False))
-        labeled = labeled.dropna(subset=["path"])
+    with open(os.path.join(OUT_DIR, "split_assignment.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["image", "rating", "split"])
+        for path, rating, split in sorted(assignment, key=lambda a: (a[1], a[2], a[0])):
+            w.writerow([os.path.basename(path), rating, split])
 
-    # Drop images that cannot be decoded, before anything is split or copied
-    print("\nChecking that all labeled images can be decoded...")
-    broken = []
-    for r in labeled.itertuples(index=False):
-        ok, err = is_readable(Path(r.path))
-        if not ok:
-            broken.append((Path(r.path), r.rating_num, err))
-    broken_names = {p.name.lower() for p, _, _ in broken}
-    if broken:
-        print(f"WARNING: skipping {len(broken)} unreadable image(s):")
-        for p, rating, err in broken:
-            print(f"  {p.name} (rating {rating}): {err}")
-        labeled = labeled[~labeled["path"].apply(lambda p: Path(p).name.lower() in broken_names)]
-    else:
-        print("All labeled images OK.")
+    skipped = ([(n, "not found") for n in missing]
+               + [(n, f"invalid rating: {r!r}") for n, r in bad]
+               + [(n, f"cannot be decoded ({e})") for n, e in corrupt])
+    if skipped:
+        with open(os.path.join(OUT_DIR, "skipped_images.csv"), "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["image", "reason"])
+            w.writerows(skipped)
 
-    labeled["group"] = labeled[IMAGE_COL].apply(group_key)
-
-    print(f"\nLabeled images: {len(labeled)} | Rows without rating: {len(unlabeled_rows)}")
-    print(f"Frame groups: {labeled['group'].nunique()}")
-    print("Class counts:", labeled["rating_num"].value_counts().sort_index().to_dict())
-
-    # Group-level stratification: each frame group is labeled by its most common rating
-    groups = {}
-    for g, sub in labeled.groupby("group"):
-        major = Counter(sub["rating_num"]).most_common(1)[0][0]
-        groups[g] = (major, sub)
-
-    by_class = {}
-    for g, (major, _) in groups.items():
-        by_class.setdefault(major, []).append(g)
-
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-
-    manifest = []
-    for major, glist in sorted(by_class.items()):
-        glist.sort()
-        random.shuffle(glist)
-        n_val, n_test = split_counts(len(glist))
-        if len(glist) < 3:
-            print(f"WARNING: rating {major} has only {len(glist)} frame group(s); not present in every split.")
-        parts = {
-            "test": glist[:n_test],
-            "val": glist[n_test:n_test + n_val],
-            "train": glist[n_test + n_val:],
-        }
-        for split, gs in parts.items():
-            for g in gs:
-                for r in groups[g][1].itertuples(index=False):
-                    src = Path(r.path)
-                    place(src, out_dir / split / str(r.rating_num) / src.name)
-                    manifest.append({"image": src.name, "rating": r.rating_num, "group": g, "split": split})
-
-    if COPY_UNLABELED:
-        used = {m["image"].lower() for m in manifest}
-        n_unl = 0
-        for p in sorted(set(by_name.values())):
-            if p.name.lower() in used or p.name.lower() in broken_names:
-                continue
-            ok, _ = is_readable(p)
-            if ok:
-                place(p, out_dir / "unlabeled" / p.name)
-                n_unl += 1
-            else:
-                broken.append((p, "unlabeled", "unreadable"))
-        print(f"Copied {n_unl} unlabeled images to '{out_dir / 'unlabeled'}'")
-
-    if broken:
-        with open(out_dir / "skipped_broken_images.txt", "w") as f:
-            for p, rating, err in broken:
-                f.write(f"{p.name}\trating={rating}\t{err}\n")
-        print(f"Skipped {len(broken)} broken image(s); list saved to skipped_broken_images.txt")
-
-    man = pd.DataFrame(manifest)
-    man.to_csv(out_dir / "split_manifest.csv", index=False)
-
-    print("\nSplit summary (rows = split, columns = rating):")
-    print(pd.crosstab(man["split"], man["rating"], margins=True))
-    print(f"\nDone. Dataset written to '{out_dir}'")
+    # --- summary ---
+    print(f"\n{'rating':>6} {'total':>6} {'train':>12} {'val':>10} {'test':>10}")
+    totals = {"train": 0, "val": 0, "test": 0}
+    for rating in range(NUM_CLASSES):
+        s = summary[rating]
+        n = sum(s.values())
+        pct = lambda k: f"{s[k]} ({100 * s[k] / n:.0f}%)" if n else "0"
+        print(f"{rating:>6} {n:>6} {pct('train'):>12} {pct('val'):>10} {pct('test'):>10}")
+        for k in totals:
+            totals[k] += s[k]
+    n_all = sum(totals.values())
+    print(f"{'all':>6} {n_all:>6} " + " ".join(f"{totals[k]} ({100 * totals[k] / n_all:.0f}%)".rjust(w)
+                                              for k, w in (("train", 12), ("val", 10), ("test", 10))))
+    print(f"\nSplit written to '{OUT_DIR}/' (assignment list: {OUT_DIR}/split_assignment.csv)")
 
 
 if __name__ == "__main__":
