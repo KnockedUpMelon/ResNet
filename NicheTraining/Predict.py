@@ -1,32 +1,32 @@
 """
-Evaluate the trained ResNet on the held-out test split.
+Evaluate the trained ResNet on a held-out split, at BOTH levels:
+    - individual ratings 0-4     (only if the model was trained with TRAIN_CLASSES = "fine")
+    - groups 0 | 1-3 | 4         (group probability = sum of the probabilities of its ratings;
+                                  see GROUP_DECISION for how the winning group is chosen)
 
-Uses the model definition, settings, checkpoint and normalization statistics
-from NicheTraining.py.
+Uses the model definition, settings, checkpoint and normalization statistics from NicheTraining.py
+(the training script; change the import below if your training file has another name).
 
-Outputs:
-    predictions.csv  - one row per test image
-    predictions.png  - image grid with predicted vs. true ratings
+Usage:
+    python predict.py                      evaluate the SPLIT below (default: test)
+    python predict.py img.png folder/ ...  predict single images / all images in folders
+
+Outputs (next to the script):
+    <split>_predictions.csv        one row per image: ratings, groups and all probabilities
+    <split>_predictions.png        grid of images, predicted vs. true (rating and group)
+    <split>_prediction_report.png  confusion matrices + all metrics as one image
 
 Expected structure:
     project/
-        NicheTraining.py
-        predict.py
-        mean_std.json
-        <checkpoint>.pt
-        dataset/
-            test/
-                0/
-                1/
-                2/
-                3/
-                4/
+        NicheTraining.py, predict.py, mean_std.json, <checkpoint>.pt
+        dataset/<split>/0 ... 4/
 """
 
 import csv
 import math
 import os
 import random
+import sys
 
 # Same OpenMP workaround as in the training script.
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -38,23 +38,31 @@ import torchvision.datasets as datasets
 import torchvision.transforms as transforms
 from PIL import Image
 
-# Import the settings and model from the training script.
+# Settings, model and statistics come from the training script.
 import NicheTraining as training
 
 
 # ----------------------------- Config -----------------------------
-
-SPLIT = "test"                  # "test" or "val"
+SPLIT = "test"                  # "test" or "val" (val was used to pick the checkpoint, so it is optimistic)
 BATCH_SIZE = 32
 NUM_WORKERS = 0
 
-N_SHOW = 12                     # Number of images in predictions.png
+N_SHOW = 12                     # number of images in the prediction grid
 ONLY_WRONG = False              # True = show only incorrectly predicted images
+WRONG_LEVEL = "rating"          # what "wrong" means for ONLY_WRONG in fine mode: "rating" or "group"
 RANDOM_SEED = 0
+
+# How the group is decided when the model was trained on ratings ("fine"):
+#   "sum"        : the group with the highest SUMMED probability (e.g. P(1-3) = P1 + P2 + P3). This is the
+#                  statistically correct decision for the group question, but the group can then differ
+#                  from the group of the single most likely rating (4 at 45% vs. 1-3 at 55% -> group 1-3).
+#   "top_rating" : the group that the single most likely rating belongs to (always consistent with the rating).
+GROUP_DECISION = "sum"
 
 CSV_PATH = os.path.join(training.BASE_DIR, f"{SPLIT}_predictions.csv")
 IMAGE_PATH = os.path.join(training.BASE_DIR, f"{SPLIT}_predictions.png")
-
+REPORT_PATH = os.path.join(training.BASE_DIR, f"{SPLIT}_prediction_report.png")
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
 # ------------------------------------------------------------------
 
 NUM_RATINGS = training.NUM_RATINGS
@@ -62,7 +70,9 @@ NUM_GROUPS = training.NUM_GROUPS
 TRAIN_CLASSES = training.TRAIN_CLASSES
 GROUP_NAMES = training.GROUP_NAMES
 RATING_TO_GROUP = np.array(training.RATING_TO_GROUP)
-CLASSES = [str(i) for i in range(NUM_RATINGS)]
+GROUP_MATRIX = np.asarray(training.GROUP_MATRIX, dtype=np.float32)    # (network classes, groups)
+FINE = TRAIN_CLASSES == "fine"
+RATING_NAMES = [str(i) for i in range(NUM_RATINGS)]
 
 MEAN, STD, RESIZE_HW = training.load_stats()
 
@@ -71,291 +81,251 @@ if RESIZE_HW is not None:
     _steps.append(transforms.Resize(RESIZE_HW))
 
 # Same preprocessing as validation/test during training; no augmentation.
-transform = transforms.Compose(
-    _steps + [
-        transforms.ToTensor(),
-        transforms.Normalize((MEAN,), (STD,))
-    ]
-)
+transform = transforms.Compose(_steps + [transforms.ToTensor(), transforms.Normalize((MEAN,), (STD,))])
 
 
+# ----------------------- Loading and prediction -----------------------
 def load_model(device):
     """Load the selected checkpoint using the original training architecture."""
+    if not os.path.isfile(training.CKPT_PATH):
+        raise SystemExit(f"Checkpoint not found: {training.CKPT_PATH}\n"
+                         "The file name depends on ARCH, TRAIN_CLASSES and AUGMENT in the training script. "
+                         "Train first, or set them to match the checkpoint you have.")
     model = training.build_model(pretrained=False)
-    state = torch.load(training.CKPT_PATH, map_location=device)
-    model.load_state_dict(state)
+    model.load_state_dict(torch.load(training.CKPT_PATH, map_location=device, weights_only=True))
     return model.to(device).eval()
 
 
 def load_dataset():
-    """Load the requested split without changing the original 0-4 labels."""
-    split_dir = os.path.join(training.DATA_DIR, SPLIT)
-    ds = datasets.ImageFolder(split_dir, transform=transform)
-
-    if ds.classes != CLASSES:
-        raise SystemExit(
-            f"'{SPLIT}' split has class folders {ds.classes}, expected {CLASSES}. "
-            "A rating folder may be missing."
-        )
+    """Load the split with the ORIGINAL 0-4 labels (no target mapping)."""
+    ds = datasets.ImageFolder(os.path.join(training.DATA_DIR, SPLIT), transform=transform)
+    if ds.classes != RATING_NAMES:
+        raise SystemExit(f"'{SPLIT}' split has class folders {ds.classes}, expected {RATING_NAMES}. "
+                         "A rating folder may be missing.")
     return ds
 
 
 @torch.no_grad()
-def predict_all(model, ds, device):
-    """
-    Predict every image in dataset order.
-
-    Fine mode:
-        The model predicts ratings 0-4. Group probabilities are calculated
-        by adding the probabilities for ratings 1, 2 and 3.
-
-    Grouped mode:
-        The model predicts groups 0, 1-3 and 4 directly.
-    """
-    loader = torch.utils.data.DataLoader(
-        ds,
-        batch_size=BATCH_SIZE,
-        shuffle=False,
-        num_workers=NUM_WORKERS,
-        pin_memory=(device.type == "cuda")
-    )
-
-    class_probs_all = []
-    group_probs_all = []
-
+def predict_probs(model, ds, device):
+    """Softmax probabilities of the network for every image, in dataset order: (N, network classes)."""
+    loader = torch.utils.data.DataLoader(ds, batch_size=BATCH_SIZE, shuffle=False,
+                                         num_workers=NUM_WORKERS, pin_memory=(device.type == "cuda"))
+    out = []
     for inputs, _ in loader:
-        inputs = inputs.to(device, non_blocking=True)
-        outputs = model(inputs)
-        class_probs = torch.softmax(outputs.float(), dim=1).cpu().numpy()
-
-        if TRAIN_CLASSES == "fine":
-            group_probs = np.column_stack([
-                class_probs[:, 0],
-                class_probs[:, 1] + class_probs[:, 2] + class_probs[:, 3],
-                class_probs[:, 4]
-            ])
-        else:
-            group_probs = class_probs
-
-        class_probs_all.append(class_probs)
-        group_probs_all.append(group_probs)
-
-    class_probs_all = np.concatenate(class_probs_all, axis=0)
-    group_probs_all = np.concatenate(group_probs_all, axis=0)
-
-    labels = np.asarray(ds.targets, dtype=int)
-
-    if TRAIN_CLASSES == "fine":
-        preds = class_probs_all.argmax(axis=1)
-        confs = class_probs_all.max(axis=1)
-    else:
-        # A grouped model cannot distinguish between ratings 1, 2 and 3.
-        preds = None
-        confs = group_probs_all.max(axis=1)
-
-    group_preds = group_probs_all.argmax(axis=1)
-    group_labels = RATING_TO_GROUP[labels]
-
-    return (
-        preds,
-        confs,
-        labels,
-        class_probs_all,
-        group_preds,
-        group_labels,
-        group_probs_all
-    )
+        out.append(torch.softmax(model(inputs.to(device, non_blocking=True)).float(), dim=1).cpu().numpy())
+    return np.concatenate(out, axis=0)
 
 
-def quadratic_weighted_kappa(preds, labels, n=NUM_GROUPS):
-    """Quadratic weighted kappa: 1 = perfect agreement."""
-    obs = np.zeros((n, n), dtype=np.float64)
+def analyse(class_probs):
+    """
+    Network probabilities -> predictions at both levels.
+    Group probability = sum of the probabilities of the ratings in the group (identity if trained on groups).
+    With GROUP_DECISION = "sum" the winning group can differ from the group of the top rating.
+    """
+    group_probs = class_probs @ GROUP_MATRIX
+    res = dict(group_probs=group_probs, group_preds=group_probs.argmax(1),
+               group_conf=group_probs.max(1), rating_probs=None, rating_preds=None, rating_conf=None)
+    if FINE:
+        res.update(rating_probs=class_probs, rating_preds=class_probs.argmax(1), rating_conf=class_probs.max(1))
+        if GROUP_DECISION == "top_rating":
+            res["group_preds"] = RATING_TO_GROUP[res["rating_preds"]]
+            res["group_conf"] = group_probs[np.arange(len(group_probs)), res["group_preds"]]
+    return res
 
-    for true, pred in zip(labels, preds):
-        obs[int(true), int(pred)] += 1
 
-    hist_true = obs.sum(axis=1)
-    hist_pred = obs.sum(axis=0)
-    expected = np.outer(hist_true, hist_pred) / max(obs.sum(), 1)
+# ----------------------- Metrics -----------------------
+def confusion(preds, labels, n):
+    cm = np.zeros((n, n), dtype=int)
+    for t, p in zip(labels, preds):
+        cm[int(t), int(p)] += 1
+    return cm
 
+
+def recalls(cm):
+    return [100.0 * cm[i, i] / cm[i].sum() if cm[i].sum() else float("nan") for i in range(len(cm))]
+
+
+def quadratic_weighted_kappa(preds, labels, n):
+    """1 = perfect agreement, 0 = chance level; larger mistakes are penalized more."""
+    obs = confusion(preds, labels, n).astype(np.float64)
+    expected = np.outer(obs.sum(axis=1), obs.sum(axis=0)) / max(obs.sum(), 1)
     idx = np.arange(n)
     weights = (idx[:, None] - idx[None, :]) ** 2 / (n - 1) ** 2
-    denominator = (weights * expected).sum()
-
-    if denominator == 0:
-        return 0.0
-
-    return float(1.0 - (weights * obs).sum() / denominator)
+    denom = (weights * expected).sum()
+    return float(1.0 - (weights * obs).sum() / denom) if denom > 0 else 0.0
 
 
-def evaluate_testset(
-    ds, preds, confs, labels, class_probs,
-    group_preds, group_labels, group_probs
-):
-    """Print metrics and save one CSV row per image."""
-
-    print(f"\nSplit: {SPLIT} ({len(ds)} images)")
-    print(f"Training mode: {TRAIN_CLASSES}")
-
-    if TRAIN_CLASSES == "fine":
-        total = np.bincount(labels, minlength=NUM_RATINGS)
-        correct = np.bincount(
-            labels[preds == labels],
-            minlength=NUM_RATINGS
-        )
-
-        print(f"\nOverall rating accuracy: {100 * correct.sum() / total.sum():.2f}%")
-        print("\nPer-rating accuracy:")
-
-        for i, name in enumerate(CLASSES):
-            acc = 100 * correct[i] / total[i] if total[i] else float("nan")
-            print(f"  rating {name}: {acc:5.1f}% ({correct[i]}/{total[i]})")
-
-    group_correct = group_preds == group_labels
-    group_accuracy = 100 * group_correct.mean()
-    group_mae = np.abs(group_preds - group_labels).mean()
-    group_qwk = quadratic_weighted_kappa(group_preds, group_labels)
-
-    print("\nGroup evaluation (0 | 1-3 | 4):")
-    print(f"Group accuracy: {group_accuracy:.2f}%")
-    print(f"Quadratic weighted kappa: {group_qwk:.3f}")
-    print(f"Mean absolute error: {group_mae:.3f} group steps")
-
-    cm = np.zeros((NUM_GROUPS, NUM_GROUPS), dtype=int)
-    for true, pred in zip(group_labels, group_preds):
-        cm[true, pred] += 1
-
-    print("\nGroup confusion matrix (rows = true, columns = predicted):")
-    print("          " + " ".join(f"{name:>6}" for name in GROUP_NAMES))
-    for name, row in zip(GROUP_NAMES, cm):
-        print(f"{name:>8}  " + " ".join(f"{value:6d}" for value in row))
-
-    # Save the per-image predictions.
-    with open(CSV_PATH, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.writer(f)
-
-        if TRAIN_CLASSES == "fine":
-            writer.writerow([
-                "image",
-                "true_rating",
-                "predicted_rating",
-                "confidence",
-                "correct",
-                "true_group",
-                "predicted_group",
-                "probability_group_0",
-                "probability_group_1_3",
-                "probability_group_4"
-            ])
-
-            for i, ((path, _), true, pred, conf, gp) in enumerate(
-                zip(ds.samples, labels, preds, confs, group_probs)
-            ):
-                writer.writerow([
-                    os.path.basename(path),
-                    int(true),
-                    int(pred),
-                    f"{conf:.4f}",
-                    int(true == pred),
-                    GROUP_NAMES[int(RATING_TO_GROUP[true])],
-                    GROUP_NAMES[int(group_preds[i])],
-                    f"{gp[0]:.4f}",
-                    f"{gp[1]:.4f}",
-                    f"{gp[2]:.4f}"
-                ])
-        else:
-            writer.writerow([
-                "image",
-                "true_rating",
-                "predicted_rating",
-                "confidence",
-                "true_group",
-                "predicted_group",
-                "probability_group_0",
-                "probability_group_1_3",
-                "probability_group_4"
-            ])
-
-            for i, ((path, _), true, conf, gp) in enumerate(
-                zip(ds.samples, labels, confs, group_probs)
-            ):
-                writer.writerow([
-                    os.path.basename(path),
-                    int(true),
-                    "",
-                    f"{conf:.4f}",
-                    GROUP_NAMES[int(RATING_TO_GROUP[true])],
-                    GROUP_NAMES[int(group_preds[i])],
-                    f"{gp[0]:.4f}",
-                    f"{gp[1]:.4f}",
-                    f"{gp[2]:.4f}"
-                ])
-
-    print(f"\nPer-image results saved to: {CSV_PATH}")
+def compute_metrics(res, labels):
+    group_labels = RATING_TO_GROUP[labels]
+    cm_g = confusion(res["group_preds"], group_labels, NUM_GROUPS)
+    m = {"group": dict(
+        acc=100.0 * (res["group_preds"] == group_labels).mean(),
+        mae=float(np.abs(res["group_preds"] - group_labels).mean()),
+        qwk=quadratic_weighted_kappa(res["group_preds"], group_labels, NUM_GROUPS),
+        cm=cm_g, recalls=recalls(cm_g))}
+    if FINE:
+        rp = res["rating_preds"]
+        cm_r = confusion(rp, labels, NUM_RATINGS)
+        m["rating"] = dict(
+            acc=100.0 * (rp == labels).mean(),
+            within1=100.0 * (np.abs(rp - labels) <= 1).mean(),
+            mae=float(np.abs(rp - labels).mean()),
+            qwk=quadratic_weighted_kappa(rp, labels, NUM_RATINGS),
+            cm=cm_r, recalls=recalls(cm_r))
+    return m
 
 
-def show_predictions(
-    ds, preds, confs, labels, group_preds,
-    group_labels, n=N_SHOW, only_wrong=ONLY_WRONG, seed=RANDOM_SEED
-):
-    """
-    Save a grid of test images with predicted vs. true rating.
+def print_matrix(cm, title, names):
+    print(f"\n{title} (rows = true, columns = predicted):")
+    print("          " + " ".join(f"{n:>6}" for n in names))
+    for name, row in zip(names, cm):
+        print(f"{name:>8}  " + " ".join(f"{v:6d}" for v in row))
 
-    Correct predictions are green; incorrect predictions are red.
-    Images are selected randomly because ImageFolder sorts by rating.
-    """
-    if TRAIN_CLASSES == "fine":
-        candidates = [
-            i for i in range(len(ds))
-            if (preds[i] != labels[i] or not only_wrong)
-        ]
+
+def print_report(m, n_images):
+    print(f"\nSplit: {SPLIT} ({n_images} images), model trained on: {TRAIN_CLASSES}")
+    if FINE:
+        r = m["rating"]
+        print("\n=== INDIVIDUAL RATINGS (0-4) ===")
+        print(f"Accuracy: {r['acc']:.2f}%   within +/-1 rating: {r['within1']:.2f}%")
+        print(f"Mean absolute error: {r['mae']:.3f} rating steps   Quadratic weighted kappa: {r['qwk']:.3f}")
+        for name, rec in zip(RATING_NAMES, r["recalls"]):
+            print(f"  rating {name}: recall {rec:5.1f}%")
+        print_matrix(r["cm"], "Rating confusion matrix", RATING_NAMES)
     else:
-        candidates = [
-            i for i in range(len(ds))
-            if (group_preds[i] != group_labels[i] or not only_wrong)
-        ]
+        print("\n(The model was trained on groups, so it cannot tell ratings 1, 2 and 3 apart.)")
 
+    g = m["group"]
+    print(f"\n=== GROUPS ({' | '.join(GROUP_NAMES)}) ===")
+    print(f"Accuracy: {g['acc']:.2f}%")
+    print(f"Mean absolute error: {g['mae']:.3f} group steps   Quadratic weighted kappa: {g['qwk']:.3f}")
+    for name, rec in zip(GROUP_NAMES, g["recalls"]):
+        print(f"  group {name}: recall {rec:5.1f}%")
+    print_matrix(g["cm"], "Group confusion matrix", GROUP_NAMES)
+
+
+# ----------------------- Output files -----------------------
+def write_csv(ds, labels, res, path):
+    """One row per image with predictions and ALL probabilities at both levels."""
+    group_labels = RATING_TO_GROUP[labels]
+    header = ["image", "true_rating"]
+    if FINE:
+        header += ["predicted_rating", "rating_confidence", "rating_correct"]
+    header += ["true_group", "predicted_group", "group_confidence", "group_correct"]
+    if FINE:
+        header += ["rating_and_group_consistent"] + [f"prob_rating_{n}" for n in RATING_NAMES]
+    header += [f"prob_group_{n}" for n in GROUP_NAMES]
+
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        for i, (img_path, _) in enumerate(ds.samples):
+            row = [os.path.basename(img_path), int(labels[i])]
+            if FINE:
+                row += [int(res["rating_preds"][i]), f"{res['rating_conf'][i]:.4f}",
+                        int(res["rating_preds"][i] == labels[i])]
+            row += [GROUP_NAMES[group_labels[i]], GROUP_NAMES[res["group_preds"][i]],
+                    f"{res['group_conf'][i]:.4f}", int(res["group_preds"][i] == group_labels[i])]
+            if FINE:
+                row += [int(RATING_TO_GROUP[res["rating_preds"][i]] == res["group_preds"][i])]
+                row += [f"{p:.4f}" for p in res["rating_probs"][i]]
+            row += [f"{p:.4f}" for p in res["group_probs"][i]]
+            w.writerow(row)
+    print(f"\nPer-image results saved to: {path}")
+
+
+def _draw_matrix(ax, cm, title, names):
+    n = len(names)
+    ax.imshow(cm, cmap="Blues")
+    thresh = cm.max() / 2 if cm.max() > 0 else 0
+    for i in range(n):
+        for j in range(n):
+            ax.text(j, i, str(cm[i, j]), ha="center", va="center", fontsize=14,
+                    color="white" if cm[i, j] > thresh else "black")
+    ax.set_xticks(range(n))
+    ax.set_yticks(range(n))
+    ax.set_xticklabels(names)
+    ax.set_yticklabels(names)
+    ax.set_xlabel("Predicted")
+    ax.set_ylabel("True")
+    ax.set_title(title)
+
+
+def save_report(m, n_images, path):
+    """All printed metrics and confusion matrices as one image."""
+    fig = plt.figure(figsize=(20 if FINE else 14, 6.8))
+    gs = fig.add_gridspec(1, 3 if FINE else 2, width_ratios=[1, 1, 1.2] if FINE else [1, 1.2])
+    col = 0
+    lines = [f"{SPLIT.upper()} SPLIT: {n_images} images, model trained on '{TRAIN_CLASSES}'", ""]
+    if FINE:
+        r = m["rating"]
+        _draw_matrix(fig.add_subplot(gs[col]), r["cm"], "Individual ratings", RATING_NAMES)
+        col += 1
+        lines += ["INDIVIDUAL RATINGS (0-4)",
+                  f"  Accuracy:              {r['acc']:.2f}%",
+                  f"  Within +/-1 rating:    {r['within1']:.2f}%",
+                  f"  Mean absolute error:   {r['mae']:.3f} rating steps",
+                  f"  Quadratic weighted kappa: {r['qwk']:.3f}",
+                  "  Recall per rating:     " + ", ".join(f"{n}: {x:.0f}%" for n, x in zip(RATING_NAMES, r["recalls"])),
+                  ""]
+    g = m["group"]
+    _draw_matrix(fig.add_subplot(gs[col]), g["cm"], f"Groups {' | '.join(GROUP_NAMES)}", GROUP_NAMES)
+    lines += [f"GROUPS ({' | '.join(GROUP_NAMES)})",
+              f"  Accuracy:              {g['acc']:.2f}%",
+              f"  Mean absolute error:   {g['mae']:.3f} group steps",
+              f"  Quadratic weighted kappa: {g['qwk']:.3f}",
+              "  Recall per group:      " + ", ".join(f"{n}: {x:.0f}%" for n, x in zip(GROUP_NAMES, g["recalls"]))]
+    if FINE:
+        rule = ("group with the highest summed probability" if GROUP_DECISION == "sum"
+                else "group of the most likely rating")
+        lines += ["", f"Group decision: {rule}."]
+    ax = fig.add_subplot(gs[-1])
+    ax.axis("off")
+    ax.text(0, 1, "\n".join(lines), va="top", ha="left", family="monospace", fontsize=10)
+
+    fig.tight_layout()
+    fig.savefig(path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Report image saved to: {path}")
+
+
+def show_predictions(ds, labels, res, n=N_SHOW, only_wrong=ONLY_WRONG, seed=RANDOM_SEED):
+    """
+    Grid of images with predicted vs. true values at both levels.
+    Green = rating and group correct, orange = group correct but rating wrong, red = group wrong
+    (even if the top rating is right). A grouped model only has green/red for the group.
+    Images are chosen randomly because ImageFolder sorts them by rating.
+    """
+    group_labels = RATING_TO_GROUP[labels]
+    group_ok = res["group_preds"] == group_labels
+    rating_ok = (res["rating_preds"] == labels) if FINE else group_ok
+    wrong = ~(rating_ok if (WRONG_LEVEL == "rating" and FINE) else group_ok)
+
+    candidates = [i for i in range(len(ds)) if wrong[i] or not only_wrong]
     random.Random(seed).shuffle(candidates)
     idx = candidates[:n]
-
     if not idx:
         print("No images to show.")
         return
 
     cols = 4
     rows = math.ceil(len(idx) / cols)
-
-    fig, axes = plt.subplots(rows, cols, figsize=(14, 3.2 * rows))
+    fig, axes = plt.subplots(rows, cols, figsize=(14, 3.6 * rows))
     axes = np.asarray(axes).reshape(-1)
 
     for k, i in enumerate(idx):
         img, _ = ds[i]
-        shown = (img * STD + MEAN).squeeze(0).clamp(0, 1)
-
-        axes[k].imshow(shown, cmap="gray", vmin=0, vmax=1)
-
-        if TRAIN_CLASSES == "fine":
-            correct = preds[i] == labels[i]
-            title = (
-                f"pred: {preds[i]} ({confs[i]:.0%})\n"
-                f"true: {labels[i]}"
-            )
+        axes[k].imshow((img * STD + MEAN).squeeze(0).clamp(0, 1), cmap="gray", vmin=0, vmax=1)
+        gp, gt = GROUP_NAMES[res["group_preds"][i]], GROUP_NAMES[group_labels[i]]
+        if FINE:
+            title = (f"rating: {res['rating_preds'][i]} ({res['rating_conf'][i]:.0%}) | true {labels[i]}\n"
+                     f"group: {gp} ({res['group_conf'][i]:.0%}) | true {gt}")
+            color = "green" if (rating_ok[i] and group_ok[i]) else ("darkorange" if group_ok[i] else "red")
         else:
-            correct = group_preds[i] == group_labels[i]
-            title = (
-                f"pred group: {GROUP_NAMES[group_preds[i]]} "
-                f"({confs[i]:.0%})\n"
-                f"true group: {GROUP_NAMES[group_labels[i]]}"
-            )
-
-        axes[k].set_title(
-            title,
-            color="green" if correct else "red",
-            fontsize=9
-        )
+            title = f"group: {gp} ({res['group_conf'][i]:.0%})\ntrue group: {gt}  (rating {labels[i]})"
+            color = "green" if group_ok[i] else "red"
+        axes[k].set_title(title, color=color, fontsize=9)
         axes[k].axis("off")
-
-    # Hide unused subplot positions.
     for k in range(len(idx), len(axes)):
         axes[k].axis("off")
 
@@ -364,59 +334,64 @@ def show_predictions(
     fig.savefig(IMAGE_PATH, dpi=120, bbox_inches="tight")
     plt.show()
     plt.close(fig)
-
     print(f"Prediction image saved to: {IMAGE_PATH}")
 
 
+# ----------------------- Single files / folders -----------------------
+def collect_images(paths):
+    files = []
+    for p in paths:
+        if os.path.isdir(p):
+            for folder, _, names in os.walk(p):
+                files += [os.path.join(folder, n) for n in sorted(names) if n.lower().endswith(IMAGE_EXTENSIONS)]
+        elif os.path.isfile(p):
+            files.append(p)
+        else:
+            print(f"WARNING: '{p}' not found, skipped.")
+    return files
+
+
 @torch.no_grad()
-def predict_image(model, device, path):
-    """Predict one external image using the same preprocessing."""
-    with Image.open(path) as img:
-        img = img.convert("RGB")
-        x = transform(img).unsqueeze(0).to(device)
+def predict_files(model, device, paths):
+    """Predict external images with the same preprocessing; prints both levels with all probabilities."""
+    files = collect_images(paths)
+    if not files:
+        raise SystemExit("No images to predict.")
+    for path in files:
+        try:
+            with Image.open(path) as img:
+                x = transform(img.convert("L")).unsqueeze(0).to(device)
+        except Exception as e:                     # damaged or unreadable image
+            print(f"\n{path}\n  could not be read: {type(e).__name__}: {e}")
+            continue
+        res = analyse(torch.softmax(model(x).float(), dim=1).cpu().numpy())
+        print(f"\n{path}")
+        if FINE:
+            probs = " | ".join(f"{n}: {p:.1%}" for n, p in zip(RATING_NAMES, res["rating_probs"][0]))
+            print(f"  rating: {probs}   -> {res['rating_preds'][0]} ({res['rating_conf'][0]:.1%})")
+        probs = " | ".join(f"{n}: {p:.1%}" for n, p in zip(GROUP_NAMES, res["group_probs"][0]))
+        print(f"  group:  {probs}   -> {GROUP_NAMES[res['group_preds'][0]]} ({res['group_conf'][0]:.1%})")
 
-    probs = torch.softmax(model(x).float(), dim=1)[0].cpu()
 
-    if TRAIN_CLASSES == "fine":
-        top = probs.topk(min(3, NUM_RATINGS))
-        print(f"\nPredictions for {path}:")
-        for probability, rating in zip(top.values, top.indices):
-            print(f"  rating {int(rating)}: {float(probability):.1%}")
-    else:
-        print(f"\nPredictions for {path}:")
-        for i, probability in enumerate(probs):
-            print(f"  group {GROUP_NAMES[i]}: {float(probability):.1%}")
-
-
+# ----------------------- Main -----------------------
 def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
-
     model = load_model(device)
+
+    if len(sys.argv) > 1:                          # python predict.py img.png folder/ ...
+        predict_files(model, device, sys.argv[1:])
+        return
+
     ds = load_dataset()
+    labels = np.asarray(ds.targets, dtype=int)     # original ratings 0-4
+    res = analyse(predict_probs(model, ds, device))
 
-    (
-        preds,
-        confs,
-        labels,
-        class_probs,
-        group_preds,
-        group_labels,
-        group_probs
-    ) = predict_all(model, ds, device)
-
-    evaluate_testset(
-        ds, preds, confs, labels, class_probs,
-        group_preds, group_labels, group_probs
-    )
-
-    show_predictions(
-        ds, preds, confs, labels,
-        group_preds, group_labels
-    )
-
-    # Uncomment to predict an individual image:
-    # predict_image(model, device, "my_frame.png")
+    metrics = compute_metrics(res, labels)
+    print_report(metrics, len(ds))
+    write_csv(ds, labels, res, CSV_PATH)
+    save_report(metrics, len(ds), REPORT_PATH)
+    show_predictions(ds, labels, res)
 
 
 if __name__ == "__main__":
