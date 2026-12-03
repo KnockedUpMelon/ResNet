@@ -14,7 +14,7 @@ Training setup:
   - backbone frozen for the first few epochs, then unfrozen
   - label smoothing and softened class-weighted loss
   - mixed precision on GPU, early stopping
-  - checkpoint chosen on a validation score that is not driven by one lucky epoch (see CHECKPOINT_METRIC)
+  - checkpoint chosen on the group NLL averaged over 3 epochs, so one lucky epoch cannot win (see CHECKPOINT_METRIC)
   - test set evaluated once at the end
 
 Data augmentation: random resized crop, flips, rotation, blur, brightness/contrast jitter and noise,
@@ -50,7 +50,7 @@ from tqdm import tqdm
 ARCH = "resnet18"          # resnet18, resnet34, resnet50
 NUM_EPOCHS = 60
 BATCH_SIZE = 32
-SEED = 44
+SEED = 67
 NUM_WORKERS = 2
 
 # --- Classes ---
@@ -73,9 +73,12 @@ CLASS_WEIGHT_POWER = 0.5   # 1 = full inverse class frequency, 0.5 = square root
 USE_AMP = True             # mixed precision (only active on GPU)
 
 # --- Checkpoint selection and early stopping ---
-# "group_loss"   : lowest validation loss on the 3-group probabilities (smooth; recommended)
-# "smoothed_qwk" : highest validation QWK averaged over the last SMOOTH_WINDOW epochs
-CHECKPOINT_METRIC = "group_loss"
+# "smoothed_group_loss" : lowest validation group NLL (loss on the 3-group probabilities) averaged over the
+#                         last SMOOTH_WINDOW epochs; one lucky epoch cannot win (recommended)
+# "group_loss"          : lowest validation group NLL of a single epoch
+# "smoothed_qwk"        : highest validation QWK averaged over the last SMOOTH_WINDOW epochs
+# For the smoothed options the saved weights are those of the LAST epoch of the best window.
+CHECKPOINT_METRIC = "smoothed_group_loss"
 SMOOTH_WINDOW = 3
 PATIENCE = 20              # early stopping: epochs without improvement of the selection score
 
@@ -83,7 +86,7 @@ PATIENCE = 20              # early stopping: epochs without improvement of the s
 AUGMENT = True
 HFLIP = True               # set False if left/right matters for the rating
 VFLIP = True               # set False if up/down matters for the rating
-CROP_SCALE = (0.6, 1.0)    # fraction of the image kept by the random crop; raise the lower bound
+CROP_SCALE = (0.8, 1.0)    # fraction of the image kept by the random crop; raise the lower bound
                            # (e.g. 0.8) if crops start cutting the damage out of the picture
 CROP_RATIO = (0.8, 1.25)
 ROTATION_DEG = 30
@@ -111,7 +114,8 @@ CKPT_PATH = os.path.join(BASE_DIR, f"{ARCH}_ft_{RUN_TAG}_best.pt")
 # -------------------------------------------------------------------
 
 assert TRAIN_CLASSES in ("fine", "grouped"), "TRAIN_CLASSES must be 'fine' or 'grouped'"
-assert CHECKPOINT_METRIC in ("group_loss", "smoothed_qwk"), "CHECKPOINT_METRIC must be 'group_loss' or 'smoothed_qwk'"
+assert CHECKPOINT_METRIC in ("smoothed_group_loss", "group_loss", "smoothed_qwk"), \
+    "CHECKPOINT_METRIC must be 'smoothed_group_loss', 'group_loss' or 'smoothed_qwk'"
 assert len(RATING_TO_GROUP) == NUM_RATINGS
 
 NUM_GROUPS = max(RATING_TO_GROUP) + 1
@@ -289,13 +293,22 @@ def confusion(preds, labels, n):
     return cm
 
 
+def trailing_mean(values, window=None):
+    """Moving average over the last `window` values; None for the first window-1 epochs."""
+    window = window or SMOOTH_WINDOW
+    return [float(np.mean(values[i - window + 1:i + 1])) if i >= window - 1 else None for i in range(len(values))]
+
+
 def selection_score(history):
     """Higher is better. Decides which epoch's weights are kept and when early stopping triggers."""
     if CHECKPOINT_METRIC == "group_loss":
         return -history[-1]["val_group_nll"]
     if len(history) < SMOOTH_WINDOW:                # not enough epochs yet to average
         return -float("inf")
-    return float(np.mean([h["val_qwk"] for h in history[-SMOOTH_WINDOW:]]))
+    recent = history[-SMOOTH_WINDOW:]
+    if CHECKPOINT_METRIC == "smoothed_group_loss":
+        return -float(np.mean([h["val_group_nll"] for h in recent]))
+    return float(np.mean([h["val_qwk"] for h in recent]))
 
 
 # ----------------------- Training / evaluation loops -----------------------
@@ -444,7 +457,7 @@ def save_test_report(probs, labels, test_loss, selected, split_info, class_weigh
         f"  lr backbone/head: {LR_BACKBONE} / {LR_HEAD}, weight decay {WEIGHT_DECAY}",
         f"  frozen epochs {FREEZE_EPOCHS}, dropout {DROPOUT}, label smoothing {LABEL_SMOOTHING}",
         f"  patience {PATIENCE}, checkpoint metric {CHECKPOINT_METRIC}"
-        + (f" (window {SMOOTH_WINDOW})" if CHECKPOINT_METRIC == "smoothed_qwk" else ""),
+        + (f" (average of {SMOOTH_WINDOW} epochs)" if CHECKPOINT_METRIC.startswith("smoothed") else ""),
         f"  augmentation: {'ON' if AUGMENT else 'OFF'}",
     ]
     if AUGMENT:
@@ -463,12 +476,15 @@ def save_test_report(probs, labels, test_loss, selected, split_info, class_weigh
 
 def save_epoch_log(history, best_idx, path):
     """Image of the per-epoch table printed during training (selected epoch highlighted)."""
-    cols = ["Epoch", "Train loss", "Train acc %", "Val loss", "Val group NLL", "Val acc %", "Val MAE", "Val QWK"]
+    avg = trailing_mean([r["val_group_nll"] for r in history])
+    cols = ["Epoch", "Train loss", "Train acc %", "Val loss", "Val group NLL", f"NLL avg{SMOOTH_WINDOW}",
+            "Val acc %", "Val MAE", "Val QWK"]
     rows = [[r["epoch"], f"{r['train_loss']:.4f}", f"{r['train_acc']:.2f}", f"{r['val_loss']:.4f}",
-             f"{r['val_group_nll']:.4f}", f"{r['val_acc']:.2f}", f"{r['val_mae']:.3f}", f"{r['val_qwk']:.3f}"]
-            for r in history]
+             f"{r['val_group_nll']:.4f}", "-" if a is None else f"{a:.4f}",
+             f"{r['val_acc']:.2f}", f"{r['val_mae']:.3f}", f"{r['val_qwk']:.3f}"]
+            for r, a in zip(history, avg)]
 
-    fig, ax = plt.subplots(figsize=(11, 0.32 * (len(rows) + 1) + 1.0))
+    fig, ax = plt.subplots(figsize=(12, 0.32 * (len(rows) + 1) + 1.0))
     ax.axis("off")
     tbl = ax.table(cellText=rows, colLabels=cols, loc="center", cellLoc="center")
     tbl.auto_set_font_size(False)
@@ -530,18 +546,35 @@ def save_augmentation_examples(train_ds, mean, std, resize_hw):
 def plot_history(history, best_idx):
     ep = [h["epoch"] for h in history]
     sel = history[best_idx]["epoch"]
-    plt.figure(figsize=(16, 5))
+    nll = [h["val_group_nll"] for h in history]
+    nll_avg = trailing_mean(nll)
+    plt.figure(figsize=(14, 9))
 
-    plt.subplot(1, 3, 1)
+    plt.subplot(2, 2, 1)
     plt.plot(ep, [h["train_loss"] for h in history], label="Train loss")
-    plt.plot(ep, [h["val_loss"] for h in history], label="Val loss")
+    plt.plot(ep, [h["val_loss"] for h in history], label="Val loss (training loss, 5 ratings)" if TRAIN_CLASSES == "fine"
+             else "Val loss (training loss)")
     plt.axvline(sel, color="gray", linestyle="--", label="Selected epoch")
     plt.xlabel("Epochs")
     plt.ylabel("Loss")
     plt.title("Loss")
     plt.legend()
 
-    plt.subplot(1, 3, 2)
+    plt.subplot(2, 2, 2)                                     # the quantity the checkpoint is chosen on
+    plt.plot(ep, nll, color="tab:orange", alpha=0.45, label="Val group NLL (each epoch)")
+    avg_pts = [(e, a) for e, a in zip(ep, nll_avg) if a is not None]
+    if avg_pts:
+        plt.plot(*zip(*avg_pts), color="tab:orange", linewidth=2.2, label=f"Average of {SMOOTH_WINDOW} epochs")
+    plt.axvline(sel, color="gray", linestyle="--", label="Selected epoch")
+    y_sel = {"smoothed_group_loss": nll_avg[best_idx], "group_loss": nll[best_idx]}.get(CHECKPOINT_METRIC)
+    if y_sel is not None:
+        plt.scatter([sel], [y_sel], color="black", zorder=5)
+    plt.xlabel("Epochs")
+    plt.ylabel("NLL")
+    plt.title(f"Val group NLL (selection metric: {CHECKPOINT_METRIC})")
+    plt.legend()
+
+    plt.subplot(2, 2, 3)
     plt.plot(ep, [h["train_acc"] for h in history], label="Train accuracy (groups)")
     plt.plot(ep, [h["val_acc"] for h in history], label="Val accuracy (groups)")
     plt.axvline(sel, color="gray", linestyle="--")
@@ -550,7 +583,7 @@ def plot_history(history, best_idx):
     plt.title("Accuracy")
     plt.legend()
 
-    plt.subplot(1, 3, 3)
+    plt.subplot(2, 2, 4)
     plt.plot(ep, [h["val_qwk"] for h in history], label="Val QWK")
     plt.axvline(sel, color="gray", linestyle="--")
     plt.xlabel("Epochs")
@@ -637,9 +670,12 @@ def main():
             epochs_without_improvement += 1
             marker = ""
 
+        nll_avg = trailing_mean([h["val_group_nll"] for h in history])[-1]
+        nll_avg_txt = "-" if nll_avg is None else f"{nll_avg:.4f}"
         print(f"Epoch [{epoch + 1}/{NUM_EPOCHS}] "
               f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.2f}% | "
-              f"Val Loss: {val_loss:.4f} | Val Group NLL: {history[-1]['val_group_nll']:.4f} | "
+              f"Val Loss: {val_loss:.4f} | Val Group NLL: {history[-1]['val_group_nll']:.4f} "
+              f"(avg{SMOOTH_WINDOW}: {nll_avg_txt}) | "
               f"Val Acc: {val_acc:.2f}% | Val MAE: {val_mae:.3f} | Val QWK: {val_qwk:.3f}{marker}")
 
         if epochs_without_improvement >= PATIENCE:
