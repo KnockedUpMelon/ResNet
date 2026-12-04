@@ -50,7 +50,7 @@ from tqdm import tqdm
 ARCH = "resnet18"          # resnet18, resnet34, resnet50
 NUM_EPOCHS = 60
 BATCH_SIZE = 32
-SEED = 67
+SEED = None                  # None = random, or set to an int for reproducibility
 NUM_WORKERS = 2
 
 # --- Classes ---
@@ -597,6 +597,10 @@ def plot_history(history, best_idx):
 
 
 def main():
+    global SEED
+    if SEED is None:
+        SEED = random.randrange(100000)
+    print(f"Seed: {SEED}")
     set_seed(SEED)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     use_amp = USE_AMP and device == "cuda"
