@@ -24,6 +24,10 @@ Expects (next to this script, or edit the paths below):
     dataset/train|val|test/<0-4>/*.png     (one folder per original rating, from split_dataset.py)
     mean_std.json                          (from compute_mean_std.py)
 
+Saves everything a run produces (best checkpoint, test report, epoch log, training curves,
+augmentation examples) into that run's own folder, see RUNS_FOLDER below:
+    <RUNS_FOLDER>/Seed <seed>/
+
 Requires torchvision >= 0.19 (v2.GaussianNoise) and PyTorch >= 2.3.
 """
 
@@ -106,11 +110,18 @@ AUG_GRID_IMAGES = 6        # number of source images (rows) in the grid
 AUG_GRID_VERSIONS = 5      # augmented versions per source image
 EXPORT_EPOCH_IMAGES = False  # also save every augmented training image of one epoch as its own PNG
 
+# --- Where a run's files are saved ---
+# Every run gets its own folder "<RUNS_FOLDER>/Seed <seed>" next to this script; a seed that already has a
+# folder gets "Seed <seed> (2)", "(3)", ... so nothing is overwritten.
+# Set RUNS_FOLDER = None to save next to the script instead (the old behaviour).
+RUNS_FOLDER = "Nikolajs modeller"
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "dataset")
 STATS_JSON = os.path.join(BASE_DIR, "mean_std.json")
 RUN_TAG = f"{TRAIN_CLASSES}_{'aug' if AUGMENT else 'noaug'}"   # appended to output names so runs don't overwrite each other
 CKPT_PATH = os.path.join(BASE_DIR, f"{ARCH}_ft_{RUN_TAG}_best.pt")
+OUT_DIR = BASE_DIR         # main() points this (and CKPT_PATH) at the run's own folder
 # -------------------------------------------------------------------
 
 assert TRAIN_CLASSES in ("fine", "grouped"), "TRAIN_CLASSES must be 'fine' or 'grouped'"
@@ -163,6 +174,34 @@ def set_seed(seed):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+
+
+def make_run_dir(seed):
+    """Create and return this run's own output folder: RUNS_FOLDER/Seed <seed> (or 'Seed <seed> (2)', ... if taken)."""
+    if RUNS_FOLDER is None:
+        return BASE_DIR
+    base = os.path.join(BASE_DIR, RUNS_FOLDER, f"Seed {seed}")
+    path, n = base, 1
+    while os.path.exists(path):
+        n += 1
+        path = f"{base} ({n})"
+    os.makedirs(path)
+    return path
+
+
+def latest_run_dir():
+    """Folder holding the newest checkpoint for the current settings (a run folder, or next to this script).
+    Used by Predict.py to find the run to evaluate."""
+    name = os.path.basename(CKPT_PATH)
+    candidates = [BASE_DIR]
+    if RUNS_FOLDER is not None:
+        root = os.path.join(BASE_DIR, RUNS_FOLDER)
+        if os.path.isdir(root):
+            candidates += [os.path.join(root, d) for d in os.listdir(root)]
+    candidates = [d for d in candidates if os.path.isfile(os.path.join(d, name))]
+    if not candidates:
+        return BASE_DIR
+    return max(candidates, key=lambda d: os.path.getmtime(os.path.join(d, name)))
 
 
 def load_stats():
@@ -529,12 +568,12 @@ def save_augmentation_examples(train_ds, mean, std, resize_hw):
             with Image.open(train_ds.samples[i][0]) as im:
                 rows.append(orig_tf(im))
             rows.extend(undo_norm(train_ds[i][0]) for _ in range(AUG_GRID_VERSIONS))
-        grid_path = os.path.join(BASE_DIR, "augmentation_examples.png")
+        grid_path = os.path.join(OUT_DIR, "augmentation_examples.png")
         save_image(torch.stack(rows), grid_path, nrow=AUG_GRID_VERSIONS + 1, padding=4, pad_value=1.0)
         print(f"Saved augmentation examples to {grid_path} (first column = original)")
 
         if EXPORT_EPOCH_IMAGES:
-            out_dir = os.path.join(BASE_DIR, "augmentation_epoch_examples")
+            out_dir = os.path.join(OUT_DIR, "augmentation_epoch_examples")
             os.makedirs(out_dir, exist_ok=True)
             for i in range(len(train_ds)):
                 x, _ = train_ds[i]
@@ -592,12 +631,12 @@ def plot_history(history, best_idx):
     plt.legend()
 
     plt.tight_layout()
-    plt.savefig(os.path.join(BASE_DIR, f"training_curves_ft_{RUN_TAG}.png"), dpi=120)
+    plt.savefig(os.path.join(OUT_DIR, f"training_curves_ft_{RUN_TAG}.png"), dpi=120)
     plt.show()
 
 
 def main():
-    global SEED
+    global SEED, OUT_DIR, CKPT_PATH
     if SEED is None:
         SEED = random.randrange(100000)
     print(f"Seed: {SEED}")
@@ -615,6 +654,11 @@ def main():
     print(f"Parameters: {n_params:,}")
 
     (train_loader, val_loader, test_loader), train_counts, split_info = get_loaders(mean, std, resize_hw)
+
+    # From here on, everything this run saves goes into its own folder
+    OUT_DIR = make_run_dir(SEED)
+    CKPT_PATH = os.path.join(OUT_DIR, os.path.basename(CKPT_PATH))
+    print(f"Saving this run's files to: {OUT_DIR}")
 
     if AUGMENT and SAVE_AUG_EXAMPLES:
         save_augmentation_examples(train_loader.dataset, mean, std, resize_hw)
@@ -698,8 +742,8 @@ def main():
 
     # Save the printed results as images (before plotting, so a plotting problem can't cost you these)
     save_test_report(probs, labels, test_loss, selected, split_info, w,
-                     os.path.join(BASE_DIR, f"test_report_ft_{RUN_TAG}.png"))
-    save_epoch_log(history, best_idx, os.path.join(BASE_DIR, f"epoch_log_ft_{RUN_TAG}.png"))
+                     os.path.join(OUT_DIR, f"test_report_ft_{RUN_TAG}.png"))
+    save_epoch_log(history, best_idx, os.path.join(OUT_DIR, f"epoch_log_ft_{RUN_TAG}.png"))
 
     # Plot last, so a plotting problem can never cost you the results above
     plot_history(history, best_idx)

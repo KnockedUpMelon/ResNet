@@ -14012,3 +14012,13 @@ NicheTraining/Models/V3/Seed42/augmentation_examples.png
 NicheTraining/Models/V3/Seed42/test_predictions.png
 NicheTraining/Models/V3/Seed67/augmentation_examples.png
 NicheTraining/Models/V3/Seed67/test_predictions.png
+
+# Dataset images are never uploaded: any .jpg/.jpeg/.png inside a folder whose name starts with "dataset"
+**/dataset*/**/*.jpg
+**/dataset*/**/*.jpeg
+**/dataset*/**/*.png
+# Pictures that show dataset images (augmentation examples, prediction grids from Predict.py)
+augmentation_examples.png
+augmentation_epoch_examples/
+test_predictions.png
+val_predictions.png
