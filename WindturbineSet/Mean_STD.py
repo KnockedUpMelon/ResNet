@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 
 # ----------------------------- Config -----------------------------
-TRAIN_DIR = "C:\\Users\\miaol\\Documents\\Programmering\\ResNet\\Cropped_Dataset\\train"    # compute on the training split ONLY (no val/test leakage)
+TRAIN_DIR = "C:\\Users\\miaol\\Documents\\GitHub\\ResNet\\Cropped_Dataset\\train"    # compute on the training split ONLY (no val/test leakage)
 RESIZE_HW = (270, 480)         # (height, width) used in training; None = full resolution
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 SAVE_JSON = "mean_std_cropped.json"

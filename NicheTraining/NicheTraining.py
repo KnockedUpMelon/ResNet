@@ -114,10 +114,10 @@ EXPORT_EPOCH_IMAGES = False  # also save every augmented training image of one e
 # Every run gets its own folder "<RUNS_FOLDER>/Seed <seed>" next to this script; a seed that already has a
 # folder gets "Seed <seed> (2)", "(3)", ... so nothing is overwritten.
 # Set RUNS_FOLDER = None to save next to the script instead (the old behaviour).
-RUNS_FOLDER = "Nikolajs modeller"
+RUNS_FOLDER = "Models\\Cropped"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "dataset")
+DATA_DIR = os.path.join(BASE_DIR, "Cropped_Dataset")
 STATS_JSON = os.path.join(BASE_DIR, "mean_std_cropped.json")
 RUN_TAG = f"{TRAIN_CLASSES}_{'aug' if AUGMENT else 'noaug'}"   # appended to output names so runs don't overwrite each other
 CKPT_PATH = os.path.join(BASE_DIR, f"{ARCH}_ft_{RUN_TAG}_best.pt")
