@@ -51,7 +51,7 @@ import NicheTraining as training
 
 # ----------------------------- Config -----------------------------
 SPLIT = "test"                  # "test" or "val" (val was used to pick the checkpoint, so it is optimistic)
-RUN_DIR = "Models\\Cropped\\V3\\Seed 97816"    # folder of the training run to evaluate. None = the most recent run; or a
+RUN_DIR = "Models\\CroppedNorm\\Seed 17691"    # folder of the training run to evaluate. None = the most recent run; or a
                                 # folder such as r"Nikolajs modeller\Seed 13491" (relative to this script
                                 # or a full path)
 BATCH_SIZE = 32
