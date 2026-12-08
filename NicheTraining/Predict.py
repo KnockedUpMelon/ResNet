@@ -11,14 +11,16 @@ Usage:
     python predict.py                      evaluate the SPLIT below (default: test)
     python predict.py img.png folder/ ...  predict single images / all images in folders
 
-Outputs (next to the script):
+Outputs (in the folder of the run that is evaluated, see RUN_DIR below):
     <split>_predictions.csv        one row per image: ratings, groups and all probabilities
     <split>_predictions.png        grid of images, predicted vs. true (rating and group)
     <split>_prediction_report.png  confusion matrices + all metrics as one image
 
 Expected structure:
     project/
-        NicheTraining.py, predict.py, mean_std.json, <checkpoint>.pt
+        NicheTraining.py, predict.py, mean_std.json
+        <run folder>/<checkpoint>.pt       (written by NicheTraining.py, e.g. "Nikolajs modeller/Seed 13491";
+                                            a checkpoint lying next to the scripts also works)
         dataset/<split>/0 ... 4/
 """
 
@@ -44,6 +46,9 @@ import NicheTraining as training
 
 # ----------------------------- Config -----------------------------
 SPLIT = "test"                  # "test" or "val" (val was used to pick the checkpoint, so it is optimistic)
+RUN_DIR = None                  # folder of the training run to evaluate. None = the most recent run; or a
+                                # folder such as r"Nikolajs modeller\Seed 13491" (relative to this script
+                                # or a full path)
 BATCH_SIZE = 32
 NUM_WORKERS = 0
 
@@ -59,9 +64,14 @@ RANDOM_SEED = 0
 #   "top_rating" : the group that the single most likely rating belongs to (always consistent with the rating).
 GROUP_DECISION = "sum"
 
-CSV_PATH = os.path.join(training.BASE_DIR, f"{SPLIT}_predictions.csv")
-IMAGE_PATH = os.path.join(training.BASE_DIR, f"{SPLIT}_predictions.png")
-REPORT_PATH = os.path.join(training.BASE_DIR, f"{SPLIT}_prediction_report.png")
+if RUN_DIR is None:
+    RUN_DIR = training.latest_run_dir()
+elif not os.path.isabs(RUN_DIR):
+    RUN_DIR = os.path.join(training.BASE_DIR, RUN_DIR)
+CKPT_PATH = os.path.join(RUN_DIR, os.path.basename(training.CKPT_PATH))
+CSV_PATH = os.path.join(RUN_DIR, f"{SPLIT}_predictions.csv")
+IMAGE_PATH = os.path.join(RUN_DIR, f"{SPLIT}_predictions.png")
+REPORT_PATH = os.path.join(RUN_DIR, f"{SPLIT}_prediction_report.png")
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
 # ------------------------------------------------------------------
 
@@ -87,12 +97,12 @@ transform = transforms.Compose(_steps + [transforms.ToTensor(), transforms.Norma
 # ----------------------- Loading and prediction -----------------------
 def load_model(device):
     """Load the selected checkpoint using the original training architecture."""
-    if not os.path.isfile(training.CKPT_PATH):
-        raise SystemExit(f"Checkpoint not found: {training.CKPT_PATH}\n"
+    if not os.path.isfile(CKPT_PATH):
+        raise SystemExit(f"Checkpoint not found: {CKPT_PATH}\n"
                          "The file name depends on ARCH, TRAIN_CLASSES and AUGMENT in the training script. "
-                         "Train first, or set them to match the checkpoint you have.")
+                         "Train first, set them to match the checkpoint you have, or point RUN_DIR at its folder.")
     model = training.build_model(pretrained=False)
-    model.load_state_dict(torch.load(training.CKPT_PATH, map_location=device, weights_only=True))
+    model.load_state_dict(torch.load(CKPT_PATH, map_location=device, weights_only=True))
     return model.to(device).eval()
 
 
@@ -377,6 +387,7 @@ def predict_files(model, device, paths):
 def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
+    print(f"Evaluating the run in: {RUN_DIR}")
     model = load_model(device)
 
     if len(sys.argv) > 1:                          # python predict.py img.png folder/ ...
