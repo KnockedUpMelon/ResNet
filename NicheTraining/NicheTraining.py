@@ -14,7 +14,8 @@ Training setup:
   - backbone frozen for the first few epochs, then unfrozen
   - label smoothing and softened class-weighted loss
   - mixed precision on GPU, early stopping
-  - checkpoint chosen on the group NLL averaged over 3 epochs, so one lucky epoch cannot win (see CHECKPOINT_METRIC)
+  - checkpoint chosen on the validation recall averaged over the 3 groups, smoothed over 3 epochs, so one
+    lucky epoch cannot win and small groups count as much as large ones (see CHECKPOINT_METRIC)
   - test set evaluated once at the end
 
 Data augmentation: random resized crop, flips, rotation, blur, brightness/contrast jitter and noise,
@@ -73,16 +74,22 @@ WEIGHT_DECAY = 1e-2
 DROPOUT = 0.3
 LABEL_SMOOTHING = 0.1
 USE_CLASS_WEIGHTS = True
-CLASS_WEIGHT_POWER = 0.5   # 1 = full inverse class frequency, 0.5 = square root (softer), 0 = no weighting
-USE_AMP = True             # mixed precision (only active on GPU)
+CLASS_WEIGHT_POWER = 0.75  # 1 = full inverse class frequency, 0.5 = square root (softer), 0 = no weighting
+                           # Raised from 0.5 because the classes are very imbalanced (e.g. 130 vs 15 images).
+                           # If group 0 recall rises but many 1-3 images get called 0, step back toward 0.5;
+                           # if group 0 is still missed, try 1.0.
+USE_AMP = True             # mixed precision (only active on GPU; may not help on Pascal cards like the GTX 1060)
 
 # --- Checkpoint selection and early stopping ---
+# "smoothed_balanced_recall": highest validation recall averaged over the 3 groups (every group counts
+#                         equally, however few images it has), further averaged over the last SMOOTH_WINDOW
+#                         epochs (recommended for imbalanced data)
 # "smoothed_group_loss" : lowest validation group NLL (loss on the 3-group probabilities) averaged over the
-#                         last SMOOTH_WINDOW epochs; one lucky epoch cannot win (recommended)
+#                         last SMOOTH_WINDOW epochs; one lucky epoch cannot win
 # "group_loss"          : lowest validation group NLL of a single epoch
 # "smoothed_qwk"        : highest validation QWK averaged over the last SMOOTH_WINDOW epochs
 # For the smoothed options the saved weights are those of the LAST epoch of the best window.
-CHECKPOINT_METRIC = "smoothed_group_loss"  # "smoothed_group_loss", "group_loss" or "smoothed_qwk"
+CHECKPOINT_METRIC = "smoothed_balanced_recall"   # see the list above
 SMOOTH_WINDOW = 3
 PATIENCE = 20              # early stopping: epochs without improvement of the selection score
 
@@ -114,7 +121,7 @@ EXPORT_EPOCH_IMAGES = False  # also save every augmented training image of one e
 # Every run gets its own folder "<RUNS_FOLDER>/Seed <seed>" next to this script; a seed that already has a
 # folder gets "Seed <seed> (2)", "(3)", ... so nothing is overwritten.
 # Set RUNS_FOLDER = None to save next to the script instead (the old behaviour).
-RUNS_FOLDER = "Models\\Cropped"
+RUNS_FOLDER = os.path.join("Models", "Cropped", "V2")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "Cropped_Dataset")
@@ -125,8 +132,8 @@ OUT_DIR = BASE_DIR         # main() points this (and CKPT_PATH) at the run's own
 # -------------------------------------------------------------------
 
 assert TRAIN_CLASSES in ("fine", "grouped"), "TRAIN_CLASSES must be 'fine' or 'grouped'"
-assert CHECKPOINT_METRIC in ("smoothed_group_loss", "group_loss", "smoothed_qwk"), \
-    "CHECKPOINT_METRIC must be 'smoothed_group_loss', 'group_loss' or 'smoothed_qwk'"
+assert CHECKPOINT_METRIC in ("smoothed_group_loss", "group_loss", "smoothed_qwk", "smoothed_balanced_recall"), \
+    "CHECKPOINT_METRIC must be 'smoothed_group_loss', 'group_loss', 'smoothed_qwk' or 'smoothed_balanced_recall'"
 assert len(RATING_TO_GROUP) == NUM_RATINGS
 
 NUM_GROUPS = max(RATING_TO_GROUP) + 1
@@ -284,7 +291,8 @@ def get_loaders(mean, std, resize_hw):
     kw = dict(batch_size=BATCH_SIZE, num_workers=NUM_WORKERS, pin_memory=True,
               persistent_workers=NUM_WORKERS > 0)
     loaders = (
-        torch.utils.data.DataLoader(sets["train"], shuffle=True, **kw),
+        # drop_last avoids a final batch of one image, which makes BatchNorm raise an error in training
+        torch.utils.data.DataLoader(sets["train"], shuffle=True, drop_last=True, **kw),
         torch.utils.data.DataLoader(sets["val"], shuffle=False, **kw),
         torch.utils.data.DataLoader(sets["test"], shuffle=False, **kw),
     )
@@ -332,6 +340,15 @@ def confusion(preds, labels, n):
     return cm
 
 
+def group_recalls(cm):
+    return [100.0 * cm[i, i] / cm[i].sum() if cm[i].sum() else float("nan") for i in range(len(cm))]
+
+
+def balanced_recall(group_preds, group_labels):
+    """Recall averaged over the groups (every group counts equally). Groups without images are ignored."""
+    return float(np.nanmean(group_recalls(confusion(group_preds, group_labels, NUM_GROUPS))))
+
+
 def trailing_mean(values, window=None):
     """Moving average over the last `window` values; None for the first window-1 epochs."""
     window = window or SMOOTH_WINDOW
@@ -347,6 +364,8 @@ def selection_score(history):
     recent = history[-SMOOTH_WINDOW:]
     if CHECKPOINT_METRIC == "smoothed_group_loss":
         return -float(np.mean([h["val_group_nll"] for h in recent]))
+    if CHECKPOINT_METRIC == "smoothed_balanced_recall":
+        return float(np.mean([h["val_bal_recall"] for h in recent]))
     return float(np.mean([h["val_qwk"] for h in recent]))
 
 
@@ -414,10 +433,6 @@ def print_matrix(cm, title, names):
         print(f"  {names[i]:>3s} " + " ".join(f"{v:>5d}" for v in cm[i]))
 
 
-def group_recalls(cm):
-    return [100.0 * cm[i, i] / cm[i].sum() if cm[i].sum() else float("nan") for i in range(len(cm))]
-
-
 def print_test_report(probs, labels):
     gpred, glab, _ = group_view(probs, labels)
     cm_g = confusion(gpred, glab, NUM_GROUPS)
@@ -429,6 +444,7 @@ def print_test_report(probs, labels):
 
     acc, mae, qwk = summarize(gpred, glab)
     print(f"\nAccuracy (groups): {acc:.2f}%")
+    print(f"Balanced recall (groups): {balanced_recall(gpred, glab):.2f}%")
     print(f"Quadratic weighted kappa (groups): {qwk:.3f}")
     print(f"Mean absolute error (group steps): {mae:.3f}")
     for name, r in zip(GROUP_NAMES, group_recalls(cm_g)):
@@ -473,12 +489,14 @@ def save_test_report(probs, labels, test_loss, selected, split_info, class_weigh
         f"TEST RESULTS (checkpoint from epoch {selected['epoch']}, chosen by {CHECKPOINT_METRIC})",
         f"  Groups:                       {' | '.join(GROUP_NAMES)}",
         f"  Accuracy (groups):            {acc:.2f}%",
+        f"  Balanced recall (groups):     {balanced_recall(gpred, glab):.2f}%",
         f"  Quadratic weighted kappa:     {qwk:.3f}",
         f"  Mean absolute error:          {mae:.3f} group steps",
         f"  Test loss (training loss):    {test_loss:.4f}",
         f"  Test loss (groups, NLL):      {group_nll(gp, glab):.4f}",
         "  Recall per group:             " + ", ".join(f"{n}: {r:.0f}%" for n, r in zip(GROUP_NAMES, recalls)),
-        f"  Validation at that epoch:     QWK {selected['val_qwk']:.3f}, group NLL {selected['val_group_nll']:.3f}",
+        f"  Validation at that epoch:     balanced recall {selected['val_bal_recall']:.1f}%, "
+        f"QWK {selected['val_qwk']:.3f}, group NLL {selected['val_group_nll']:.3f}",
         "",
         "DATA (images per rating 0-%d)" % (NUM_RATINGS - 1),
     ]
@@ -517,13 +535,13 @@ def save_epoch_log(history, best_idx, path):
     """Image of the per-epoch table printed during training (selected epoch highlighted)."""
     avg = trailing_mean([r["val_group_nll"] for r in history])
     cols = ["Epoch", "Train loss", "Train acc %", "Val loss", "Val group NLL", f"NLL avg{SMOOTH_WINDOW}",
-            "Val acc %", "Val MAE", "Val QWK"]
+            "Val acc %", "Val bal. recall %", "Val MAE", "Val QWK"]
     rows = [[r["epoch"], f"{r['train_loss']:.4f}", f"{r['train_acc']:.2f}", f"{r['val_loss']:.4f}",
              f"{r['val_group_nll']:.4f}", "-" if a is None else f"{a:.4f}",
-             f"{r['val_acc']:.2f}", f"{r['val_mae']:.3f}", f"{r['val_qwk']:.3f}"]
+             f"{r['val_acc']:.2f}", f"{r['val_bal_recall']:.1f}", f"{r['val_mae']:.3f}", f"{r['val_qwk']:.3f}"]
             for r, a in zip(history, avg)]
 
-    fig, ax = plt.subplots(figsize=(12, 0.32 * (len(rows) + 1) + 1.0))
+    fig, ax = plt.subplots(figsize=(13, 0.32 * (len(rows) + 1) + 1.0))
     ax.axis("off")
     tbl = ax.table(cellText=rows, colLabels=cols, loc="center", cellLoc="center")
     tbl.auto_set_font_size(False)
@@ -533,7 +551,7 @@ def save_epoch_log(history, best_idx, path):
         tbl[0, c].set_facecolor("#dddddd")
         tbl[best_idx + 1, c].set_facecolor("#cfe8cf")
     ax.set_title(f"Training log (green = selected checkpoint, epoch {history[best_idx]['epoch']}; "
-                 f"accuracy/MAE/QWK on groups {' | '.join(GROUP_NAMES)})")
+                 f"accuracy/recall/MAE/QWK on groups {' | '.join(GROUP_NAMES)})")
 
     fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
@@ -587,6 +605,8 @@ def plot_history(history, best_idx):
     sel = history[best_idx]["epoch"]
     nll = [h["val_group_nll"] for h in history]
     nll_avg = trailing_mean(nll)
+    bal = [h["val_bal_recall"] for h in history]
+    bal_avg = trailing_mean(bal)
     plt.figure(figsize=(14, 9))
 
     plt.subplot(2, 2, 1)
@@ -600,17 +620,27 @@ def plot_history(history, best_idx):
     plt.legend()
 
     plt.subplot(2, 2, 2)                                     # the quantity the checkpoint is chosen on
-    plt.plot(ep, nll, color="tab:orange", alpha=0.45, label="Val group NLL (each epoch)")
-    avg_pts = [(e, a) for e, a in zip(ep, nll_avg) if a is not None]
-    if avg_pts:
-        plt.plot(*zip(*avg_pts), color="tab:orange", linewidth=2.2, label=f"Average of {SMOOTH_WINDOW} epochs")
+    if CHECKPOINT_METRIC == "smoothed_balanced_recall":
+        plt.plot(ep, bal, color="tab:green", alpha=0.45, label="Val balanced recall (each epoch)")
+        avg_pts = [(e, a) for e, a in zip(ep, bal_avg) if a is not None]
+        if avg_pts:
+            plt.plot(*zip(*avg_pts), color="tab:green", linewidth=2.2, label=f"Average of {SMOOTH_WINDOW} epochs")
+        if bal_avg[best_idx] is not None:
+            plt.scatter([sel], [bal_avg[best_idx]], color="black", zorder=5)
+        plt.ylabel("Balanced recall (%)")
+        plt.title(f"Val balanced recall (selection metric: {CHECKPOINT_METRIC})")
+    else:
+        plt.plot(ep, nll, color="tab:orange", alpha=0.45, label="Val group NLL (each epoch)")
+        avg_pts = [(e, a) for e, a in zip(ep, nll_avg) if a is not None]
+        if avg_pts:
+            plt.plot(*zip(*avg_pts), color="tab:orange", linewidth=2.2, label=f"Average of {SMOOTH_WINDOW} epochs")
+        y_sel = {"smoothed_group_loss": nll_avg[best_idx], "group_loss": nll[best_idx]}.get(CHECKPOINT_METRIC)
+        if y_sel is not None:
+            plt.scatter([sel], [y_sel], color="black", zorder=5)
+        plt.ylabel("NLL")
+        plt.title(f"Val group NLL (selection metric: {CHECKPOINT_METRIC})")
     plt.axvline(sel, color="gray", linestyle="--", label="Selected epoch")
-    y_sel = {"smoothed_group_loss": nll_avg[best_idx], "group_loss": nll[best_idx]}.get(CHECKPOINT_METRIC)
-    if y_sel is not None:
-        plt.scatter([sel], [y_sel], color="black", zorder=5)
     plt.xlabel("Epochs")
-    plt.ylabel("NLL")
-    plt.title(f"Val group NLL (selection metric: {CHECKPOINT_METRIC})")
     plt.legend()
 
     plt.subplot(2, 2, 3)
@@ -702,11 +732,13 @@ def main():
         val_loss, probs, labels = evaluate(model, val_loader, criterion, device, use_amp, "[val] ")
         gpred, glab, gp = group_view(probs, labels)
         val_acc, val_mae, val_qwk = summarize(gpred, glab)
+        val_bal_recall = balanced_recall(gpred, glab)
         scheduler.step()
 
         history.append(dict(epoch=epoch + 1, train_loss=train_loss, train_acc=train_acc,
                             val_loss=val_loss, val_group_nll=group_nll(gp, glab),
-                            val_acc=val_acc, val_mae=val_mae, val_qwk=val_qwk))
+                            val_acc=val_acc, val_mae=val_mae, val_qwk=val_qwk,
+                            val_bal_recall=val_bal_recall))
 
         score = selection_score(history)
         if score > best_score:
@@ -724,7 +756,8 @@ def main():
               f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.2f}% | "
               f"Val Loss: {val_loss:.4f} | Val Group NLL: {history[-1]['val_group_nll']:.4f} "
               f"(avg{SMOOTH_WINDOW}: {nll_avg_txt}) | "
-              f"Val Acc: {val_acc:.2f}% | Val MAE: {val_mae:.3f} | Val QWK: {val_qwk:.3f}{marker}")
+              f"Val Acc: {val_acc:.2f}% | Val Bal.Recall: {val_bal_recall:.1f}% | "
+              f"Val MAE: {val_mae:.3f} | Val QWK: {val_qwk:.3f}{marker}")
 
         if epochs_without_improvement >= PATIENCE:
             print(f"Early stopping: no improvement of the selection score ({CHECKPOINT_METRIC}) for {PATIENCE} epochs.")
@@ -732,7 +765,8 @@ def main():
 
     selected = history[best_idx]
     print(f"\nSelected checkpoint: epoch {selected['epoch']} "
-          f"(val QWK {selected['val_qwk']:.3f}, val group NLL {selected['val_group_nll']:.4f})")
+          f"(val balanced recall {selected['val_bal_recall']:.1f}%, val QWK {selected['val_qwk']:.3f}, "
+          f"val group NLL {selected['val_group_nll']:.4f})")
 
     # Final, one-time evaluation on the test set with the selected checkpoint
     model.load_state_dict(torch.load(CKPT_PATH, map_location=device))
