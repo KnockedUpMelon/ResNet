@@ -4,6 +4,9 @@ Evaluate the trained ResNet on a held-out split, at BOTH levels:
     - groups 0 | 1-3 | 4         (group probability = sum of the probabilities of its ratings;
                                   see GROUP_DECISION for how the winning group is chosen)
 
+Every image of the split is run through the model, and every image is written to the CSV and shown in the
+prediction pages (see N_SHOW, IMAGES_PER_PAGE and ORDER below).
+
 Uses the model definition, settings, checkpoint and normalization statistics from NicheTraining.py
 (the training script; change the import below if your training file has another name).
 
@@ -13,7 +16,8 @@ Usage:
 
 Outputs (in the folder of the run that is evaluated, see RUN_DIR below):
     <split>_predictions.csv        one row per image: ratings, groups and all probabilities
-    <split>_predictions.png        grid of images, predicted vs. true (rating and group)
+    <split>_predictions/           pages of images, predicted vs. true (rating and group):
+        page_01.png, page_02.png, ...   IMAGES_PER_PAGE images each, covering the whole split
     <split>_prediction_report.png  confusion matrices + all metrics as one image
 
 Expected structure:
@@ -25,6 +29,7 @@ Expected structure:
 """
 
 import csv
+import glob
 import math
 import os
 import random
@@ -46,16 +51,25 @@ import NicheTraining as training
 
 # ----------------------------- Config -----------------------------
 SPLIT = "test"                  # "test" or "val" (val was used to pick the checkpoint, so it is optimistic)
-RUN_DIR = "Models\\Cropped\\V2\\Seed 29009"    # folder of the training run to evaluate. None = the most recent run; or a
+RUN_DIR = "Models\\Cropped\\V2\\Seed 64276"    # folder of the training run to evaluate. None = the most recent run; or a
                                 # folder such as r"Nikolajs modeller\Seed 13491" (relative to this script
                                 # or a full path)
 BATCH_SIZE = 32
 NUM_WORKERS = 0
 
-N_SHOW = 12                     # number of images in the prediction grid
+# --- Prediction pages (images with predicted vs. true labels) ---
+N_SHOW = None                   # None = show ALL images of the split; a number = only that many images
+IMAGES_PER_PAGE = 20            # images per page; every page is saved as its own PNG (4 columns)
+ORDER = "true_rating"           # order of the images:
+                                #   "true_rating" : by true rating 0-4, then by file name (all images of
+                                #                   one rating together)
+                                #   "wrong_first" : incorrectly predicted images first, then the correct ones
+                                #   "random"      : random order (use this if N_SHOW is a number, otherwise you
+                                #                   only see the first ratings)
 ONLY_WRONG = False              # True = show only incorrectly predicted images
-WRONG_LEVEL = "rating"          # what "wrong" means for ONLY_WRONG in fine mode: "rating" or "group"
-RANDOM_SEED = None              # seed for the random selection of images to show; None = random every time
+WRONG_LEVEL = "rating"          # what "wrong" means for ONLY_WRONG / "wrong_first" in fine mode: "rating" or "group"
+RANDOM_SEED = None              # seed for ORDER = "random"; None = random every time
+SHOW_FIRST_PAGE = True          # open the first page in a window at the end (the pages are saved either way)
 
 # How the group is decided when the model was trained on ratings ("fine"):
 #   "sum"        : the group with the highest SUMMED probability (e.g. P(1-3) = P1 + P2 + P3). This is the
@@ -64,13 +78,15 @@ RANDOM_SEED = None              # seed for the random selection of images to sho
 #   "top_rating" : the group that the single most likely rating belongs to (always consistent with the rating).
 GROUP_DECISION = "top_rating"  # "sum" or "top_rating"
 
+assert ORDER in ("true_rating", "wrong_first", "random"), "ORDER must be 'true_rating', 'wrong_first' or 'random'"
+
 if RUN_DIR is None:
     RUN_DIR = training.latest_run_dir()
 elif not os.path.isabs(RUN_DIR):
     RUN_DIR = os.path.join(training.BASE_DIR, RUN_DIR)
 CKPT_PATH = os.path.join(RUN_DIR, os.path.basename(training.CKPT_PATH))
 CSV_PATH = os.path.join(RUN_DIR, f"{SPLIT}_predictions.csv")
-IMAGE_PATH = os.path.join(RUN_DIR, f"{SPLIT}_predictions.png")
+PAGES_DIR = os.path.join(RUN_DIR, f"{SPLIT}_predictions")
 REPORT_PATH = os.path.join(RUN_DIR, f"{SPLIT}_prediction_report.png")
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
 # ------------------------------------------------------------------
@@ -299,52 +315,76 @@ def save_report(m, n_images, path):
     print(f"Report image saved to: {path}")
 
 
-def show_predictions(ds, labels, res, n=N_SHOW, only_wrong=ONLY_WRONG, seed=RANDOM_SEED):
+def show_predictions(ds, labels, res, n=N_SHOW, only_wrong=ONLY_WRONG, order=ORDER, seed=RANDOM_SEED):
     """
-    Grid of images with predicted vs. true values at both levels.
+    Pages of images with predicted vs. true values at both levels, covering every image of the split
+    (or the first n, if N_SHOW is a number). Each page is saved as <split>_predictions/page_XX.png.
     Green = rating and group correct, orange = group correct but rating wrong, red = group wrong
     (even if the top rating is right). A grouped model only has green/red for the group.
-    Images are chosen randomly because ImageFolder sorts them by rating.
+    The file name of every image is in its title, so a prediction can be traced back to the file.
     """
     group_labels = RATING_TO_GROUP[labels]
     group_ok = res["group_preds"] == group_labels
     rating_ok = (res["rating_preds"] == labels) if FINE else group_ok
     wrong = ~(rating_ok if (WRONG_LEVEL == "rating" and FINE) else group_ok)
 
+    # ImageFolder lists the images sorted by rating folder, then file name = "true_rating" order
     candidates = [i for i in range(len(ds)) if wrong[i] or not only_wrong]
-    random.Random(seed).shuffle(candidates)
-    idx = candidates[:n]
-    if not idx:
+    if order == "random":
+        random.Random(seed).shuffle(candidates)
+    elif order == "wrong_first":
+        candidates.sort(key=lambda i: (0 if wrong[i] else 1, labels[i], i))
+    if n is not None:
+        candidates = candidates[:n]
+    if not candidates:
         print("No images to show.")
         return
 
+    os.makedirs(PAGES_DIR, exist_ok=True)
+    for old in glob.glob(os.path.join(PAGES_DIR, "page_*.png")):     # pages left over from an earlier run
+        os.remove(old)
+
     cols = 4
-    rows = math.ceil(len(idx) / cols)
-    fig, axes = plt.subplots(rows, cols, figsize=(14, 3.6 * rows))
-    axes = np.asarray(axes).reshape(-1)
+    n_pages = math.ceil(len(candidates) / IMAGES_PER_PAGE)
+    first_fig = None
 
-    for k, i in enumerate(idx):
-        img, _ = ds[i]
-        axes[k].imshow((img * STD + MEAN).squeeze(0).clamp(0, 1), cmap="gray", vmin=0, vmax=1)
-        gp, gt = GROUP_NAMES[res["group_preds"][i]], GROUP_NAMES[group_labels[i]]
-        if FINE:
-            title = (f"rating: {res['rating_preds'][i]} ({res['rating_conf'][i]:.0%}) | true {labels[i]}\n"
-                     f"group: {gp} ({res['group_conf'][i]:.0%}) | true {gt}")
-            color = "green" if (rating_ok[i] and group_ok[i]) else ("darkorange" if group_ok[i] else "red")
+    for page in range(n_pages):
+        idx = candidates[page * IMAGES_PER_PAGE:(page + 1) * IMAGES_PER_PAGE]
+        rows = math.ceil(len(idx) / cols)
+        fig, axes = plt.subplots(rows, cols, figsize=(14, 4.0 * rows), squeeze=False)
+        axes = axes.reshape(-1)
+
+        for k, i in enumerate(idx):
+            img, _ = ds[i]
+            axes[k].imshow((img * STD + MEAN).squeeze(0).clamp(0, 1), cmap="gray", vmin=0, vmax=1)
+            gp, gt = GROUP_NAMES[res["group_preds"][i]], GROUP_NAMES[group_labels[i]]
+            name = os.path.basename(ds.samples[i][0])
+            name = name if len(name) <= 34 else name[:15] + "..." + name[-16:]
+            if FINE:
+                title = (f"rating: {res['rating_preds'][i]} ({res['rating_conf'][i]:.0%}) | true {labels[i]}\n"
+                         f"group: {gp} ({res['group_conf'][i]:.0%}) | true {gt}\n{name}")
+                color = "green" if (rating_ok[i] and group_ok[i]) else ("darkorange" if group_ok[i] else "red")
+            else:
+                title = f"group: {gp} ({res['group_conf'][i]:.0%})\ntrue group: {gt}  (rating {labels[i]})\n{name}"
+                color = "green" if group_ok[i] else "red"
+            axes[k].set_title(title, color=color, fontsize=8)
+            axes[k].axis("off")
+        for k in range(len(idx), len(axes)):
+            axes[k].axis("off")
+
+        fig.suptitle(f"{SPLIT.capitalize()} predictions, page {page + 1}/{n_pages} "
+                     f"({len(candidates)} images, order: {order})", fontsize=13)
+        fig.tight_layout()
+        fig.savefig(os.path.join(PAGES_DIR, f"page_{page + 1:02d}.png"), dpi=120, bbox_inches="tight")
+        if page == 0 and SHOW_FIRST_PAGE:
+            first_fig = fig                           # keep it open, shown once all pages are saved
         else:
-            title = f"group: {gp} ({res['group_conf'][i]:.0%})\ntrue group: {gt}  (rating {labels[i]})"
-            color = "green" if group_ok[i] else "red"
-        axes[k].set_title(title, color=color, fontsize=9)
-        axes[k].axis("off")
-    for k in range(len(idx), len(axes)):
-        axes[k].axis("off")
+            plt.close(fig)
 
-    fig.suptitle(f"{SPLIT.capitalize()} predictions", fontsize=14)
-    fig.tight_layout()
-    fig.savefig(IMAGE_PATH, dpi=120, bbox_inches="tight")
-    plt.show()
-    plt.close(fig)
-    print(f"Prediction image saved to: {IMAGE_PATH}")
+    print(f"{len(candidates)} prediction images on {n_pages} page(s) saved to: {PAGES_DIR}")
+    if first_fig is not None:
+        plt.show()
+        plt.close(first_fig)
 
 
 # ----------------------- Single files / folders -----------------------

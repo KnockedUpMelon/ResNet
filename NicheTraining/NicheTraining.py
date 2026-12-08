@@ -12,7 +12,8 @@ Training setup:
   - ImageNet-pretrained torchvision ResNet (1-channel adapted, new head with dropout)
   - differential learning rates (small for the backbone, larger for the new head), AdamW
   - backbone frozen for the first few epochs, then unfrozen
-  - label smoothing and softened class-weighted loss
+  - label smoothing, softened class-weighted loss and an optional cost matrix that punishes
+    mistakes on groups 0 and 4 harder (USE_COST_LOSS, COST_MATRIX)
   - mixed precision on GPU, early stopping
   - checkpoint chosen on the validation recall averaged over the 3 groups, smoothed over 3 epochs, so one
     lucky epoch cannot win and small groups count as much as large ones (see CHECKPOINT_METRIC)
@@ -74,10 +75,19 @@ WEIGHT_DECAY = 1e-2
 DROPOUT = 0.3
 LABEL_SMOOTHING = 0.1
 USE_CLASS_WEIGHTS = True
-CLASS_WEIGHT_POWER = 0.75  # 1 = full inverse class frequency, 0.5 = square root (softer), 0 = no weighting
-                           # Raised from 0.5 because the classes are very imbalanced (e.g. 130 vs 15 images).
-                           # If group 0 recall rises but many 1-3 images get called 0, step back toward 0.5;
-                           # if group 0 is still missed, try 1.0.
+CLASS_WEIGHT_POWER = 0.5   # 1 = full inverse class frequency, 0.5 = square root (softer), 0 = no weighting
+                           # Kept soft because the cost matrix below also punishes mistakes on 0 and 4;
+                           # stacking strong class weights on top would correct the minority groups twice.
+                           # With USE_COST_LOSS = False, 0.75 is a good value for very imbalanced data.
+
+# --- Cost-sensitive loss: punish some group mistakes harder than others ---
+# The loss adds COST_LAMBDA * (expected cost of the predicted group probabilities) to the cross-entropy.
+# COST_MATRIX[true group][predicted group]: the cost of that mistake (0 on the diagonal). Groups are 0 | 1-3 | 4.
+USE_COST_LOSS = True
+COST_MATRIX = [[0, 2, 4],    # true 0   : called 1-3 costs 2, called 4 costs 4
+               [1, 0, 1],    # true 1-3 : called 0 or 4 costs only 1
+               [4, 2, 0]]    # true 4   : called 1-3 costs 2, called 0 costs 4
+COST_LAMBDA = 1.0          # weight of the cost term; 0 = plain cross-entropy, larger = stronger punishment
 USE_AMP = True             # mixed precision (only active on GPU; may not help on Pascal cards like the GTX 1060)
 
 # --- Checkpoint selection and early stopping ---
@@ -121,7 +131,7 @@ EXPORT_EPOCH_IMAGES = False  # also save every augmented training image of one e
 # Every run gets its own folder "<RUNS_FOLDER>/Seed <seed>" next to this script; a seed that already has a
 # folder gets "Seed <seed> (2)", "(3)", ... so nothing is overwritten.
 # Set RUNS_FOLDER = None to save next to the script instead (the old behaviour).
-RUNS_FOLDER = os.path.join("Models", "Cropped", "V2")
+RUNS_FOLDER = os.path.join("Models", "Cropped")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "Cropped_Dataset")
@@ -137,6 +147,8 @@ assert CHECKPOINT_METRIC in ("smoothed_group_loss", "group_loss", "smoothed_qwk"
 assert len(RATING_TO_GROUP) == NUM_RATINGS
 
 NUM_GROUPS = max(RATING_TO_GROUP) + 1
+assert np.asarray(COST_MATRIX).shape == (NUM_GROUPS, NUM_GROUPS), \
+    f"COST_MATRIX must be {NUM_GROUPS}x{NUM_GROUPS} (rows = true group, columns = predicted group)"
 NUM_CLASSES = NUM_RATINGS if TRAIN_CLASSES == "fine" else NUM_GROUPS     # outputs of the network
 # which group each network output class belongs to, and the matrix that adds probabilities up per group
 CLASS_TO_GROUP = np.array(RATING_TO_GROUP if TRAIN_CLASSES == "fine" else range(NUM_GROUPS))
@@ -369,6 +381,30 @@ def selection_score(history):
     return float(np.mean([h["val_qwk"] for h in recent]))
 
 
+# ----------------------- Cost-sensitive loss -----------------------
+class CostSensitiveLoss(nn.Module):
+    """
+    Cross-entropy plus the expected cost of the group probabilities.
+    Expected cost of an image = sum over groups g of P(g) * COST_MATRIX[true group][g], where P(g) is the sum
+    of the probabilities of the network classes that belong to group g. Mistakes with a high cost therefore
+    hurt more, and the cost term works the same whether the model is trained on ratings or on groups.
+    """
+
+    def __init__(self, base, group_mat, class_to_group, cost, lam):
+        super().__init__()
+        self.base = base
+        self.group_mat = group_mat              # (network classes, groups)
+        self.class_to_group = class_to_group    # (network classes,)
+        self.cost = cost                        # (groups, groups): rows = true, columns = predicted
+        self.lam = lam
+
+    def forward(self, logits, labels):
+        ce = self.base(logits, labels)
+        group_probs = torch.softmax(logits, 1) @ self.group_mat                 # (batch, groups)
+        expected_cost = (group_probs * self.cost[self.class_to_group[labels]]).sum(1).mean()
+        return ce + self.lam * expected_cost
+
+
 # ----------------------- Training / evaluation loops -----------------------
 def train_one_epoch(model, loader, criterion, optimizer, scaler, device, use_amp,
                     epoch, num_epochs, frozen, group_mat, class_to_group):
@@ -513,6 +549,8 @@ def save_test_report(probs, labels, test_loss, selected, split_info, class_weigh
         f"  trained on: {TRAIN_CLASSES} ({NUM_CLASSES} output classes)",
         f"  lr backbone/head: {LR_BACKBONE} / {LR_HEAD}, weight decay {WEIGHT_DECAY}",
         f"  frozen epochs {FREEZE_EPOCHS}, dropout {DROPOUT}, label smoothing {LABEL_SMOOTHING}",
+        (f"  cost-sensitive loss: ON, lambda {COST_LAMBDA}, costs {COST_MATRIX}" if USE_COST_LOSS
+         else "  cost-sensitive loss: OFF"),
         f"  patience {PATIENCE}, checkpoint metric {CHECKPOINT_METRIC}"
         + (f" (average of {SMOOTH_WINDOW} epochs)" if CHECKPOINT_METRIC.startswith("smoothed") else ""),
         f"  augmentation: {'ON' if AUGMENT else 'OFF'}",
@@ -703,6 +741,11 @@ def main():
 
     group_mat = torch.tensor(GROUP_MATRIX, dtype=torch.float32, device=device)
     class_to_group = torch.tensor(CLASS_TO_GROUP, dtype=torch.long, device=device)
+
+    if USE_COST_LOSS:
+        cost = torch.tensor(COST_MATRIX, dtype=torch.float32, device=device)
+        criterion = CostSensitiveLoss(criterion, group_mat, class_to_group, cost, COST_LAMBDA)
+        print(f"Cost-sensitive loss ON (lambda {COST_LAMBDA}), cost matrix (rows = true, columns = predicted): {COST_MATRIX}")
 
     backbone_params = [p for n, p in model.named_parameters() if not n.startswith("fc.")]
     head_params = [p for n, p in model.named_parameters() if n.startswith("fc.")]
