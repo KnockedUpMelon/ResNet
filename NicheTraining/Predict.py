@@ -46,7 +46,7 @@ import NicheTraining as training
 
 # ----------------------------- Config -----------------------------
 SPLIT = "test"                  # "test" or "val" (val was used to pick the checkpoint, so it is optimistic)
-RUN_DIR = None     # folder of the training run to evaluate. None = the most recent run; or a
+RUN_DIR = "Models\\Cropped\\Seed 29009"    # folder of the training run to evaluate. None = the most recent run; or a
                                 # folder such as r"Nikolajs modeller\Seed 13491" (relative to this script
                                 # or a full path)
 BATCH_SIZE = 32
@@ -55,14 +55,14 @@ NUM_WORKERS = 0
 N_SHOW = 12                     # number of images in the prediction grid
 ONLY_WRONG = False              # True = show only incorrectly predicted images
 WRONG_LEVEL = "rating"          # what "wrong" means for ONLY_WRONG in fine mode: "rating" or "group"
-RANDOM_SEED = 0
+RANDOM_SEED = None              # seed for the random selection of images to show; None = random every time
 
 # How the group is decided when the model was trained on ratings ("fine"):
 #   "sum"        : the group with the highest SUMMED probability (e.g. P(1-3) = P1 + P2 + P3). This is the
 #                  statistically correct decision for the group question, but the group can then differ
 #                  from the group of the single most likely rating (4 at 45% vs. 1-3 at 55% -> group 1-3).
 #   "top_rating" : the group that the single most likely rating belongs to (always consistent with the rating).
-GROUP_DECISION = "sum"
+GROUP_DECISION = "top_rating"  # "sum" or "top_rating"
 
 if RUN_DIR is None:
     RUN_DIR = training.latest_run_dir()
