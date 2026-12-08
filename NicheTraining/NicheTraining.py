@@ -82,7 +82,7 @@ USE_AMP = True             # mixed precision (only active on GPU)
 # "group_loss"          : lowest validation group NLL of a single epoch
 # "smoothed_qwk"        : highest validation QWK averaged over the last SMOOTH_WINDOW epochs
 # For the smoothed options the saved weights are those of the LAST epoch of the best window.
-CHECKPOINT_METRIC = "smoothed_qwk"  # "smoothed_group_loss", "group_loss" or "smoothed_qwk"
+CHECKPOINT_METRIC = "smoothed_group_loss"  # "smoothed_group_loss", "group_loss" or "smoothed_qwk"
 SMOOTH_WINDOW = 3
 PATIENCE = 20              # early stopping: epochs without improvement of the selection score
 
