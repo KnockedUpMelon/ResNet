@@ -32,6 +32,7 @@ augmentation examples) into that run's own folder, see RUNS_FOLDER below:
 
 Requires torchvision >= 0.19 (v2.GaussianNoise) and PyTorch >= 2.3.
 """
+##################################This is actually V3 but i cant change the name because of the other files that depend on it.####################################
 
 import json
 import os
@@ -101,7 +102,7 @@ USE_AMP = True             # mixed precision (only active on GPU; may not help o
 # For the smoothed options the saved weights are those of the LAST epoch of the best window.
 CHECKPOINT_METRIC = "smoothed_balanced_recall"   # see the list above
 SMOOTH_WINDOW = 3
-PATIENCE = 20              # early stopping: epochs without improvement of the selection score
+PATIENCE = 40              # early stopping: epochs without improvement of the selection score
 
 # --- Augmentation (training set only) ---
 AUGMENT = True
@@ -131,7 +132,7 @@ EXPORT_EPOCH_IMAGES = False  # also save every augmented training image of one e
 # Every run gets its own folder "<RUNS_FOLDER>/Seed <seed>" next to this script; a seed that already has a
 # folder gets "Seed <seed> (2)", "(3)", ... so nothing is overwritten.
 # Set RUNS_FOLDER = None to save next to the script instead (the old behaviour).
-RUNS_FOLDER = os.path.join("Models", "Cropped")
+RUNS_FOLDER = os.path.join("Models", "Cropped", "V3")   # None = next to this script, or a folder name relative to this script
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "Cropped_Dataset")
