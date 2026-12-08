@@ -22,8 +22,8 @@ HAS_HEADER = False             # False = the first row is data, not column names
 IMAGE_COL = 0                  # picture name column: position (0 = first column) if no header,
 RATING_COL = 1                 # damage rating column (0-4); use the column NAMES if HAS_HEADER = True
 DELIMITER = None               # None = auto-detect (, ; or tab); set e.g. ";" to force it
-IMAGE_DIR = r"C:\Users\miaol\Documents\reblade-data\REBLADE_Rated_Images\REBLADE_Rated_Images"           # folder containing the pictures
-OUT_DIR = "dataset"            # output folder (must not already exist)
+IMAGE_DIR = r"C:\Users\miaol\Documents\reblade-data\OurProcessedImages\Trimmed Side"           # folder containing the pictures
+OUT_DIR = "Cropped_Dataset"            # output folder (must not already exist)
 
 TRAIN_FRAC, VAL_FRAC, TEST_FRAC = 0.8, 0.1, 0.1
 NUM_CLASSES = 5                # ratings 0 .. NUM_CLASSES-1
