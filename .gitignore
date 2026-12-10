@@ -15507,3 +15507,11 @@ NicheTraining/Models/OGImagesSTD/Seed 62649/test_predictions/page_02.png
 NicheTraining/Models/OGImagesSTD/Seed 62649/augmentation_examples.png
 NicheTraining/Models/OGImagesNorm/Seed 62326/augmentation_examples.png
 NicheTraining/Models/FinalConfig/Seed 1460/augmentation_examples.png
+# --- Blade pictures stay on each computer (added by add_runs_to_repo.sh) ---
+# Every folder inside a dataset folder (train, val, test, ...) holds blade images. The CSV files next to them are still pushed.
+**/*[Dd]ataset*/*/
+# Output of NicheTraining.py and Predict.py that shows blade images
+augmentation_examples.png
+test_predictions.png
+**/*_predictions/page_*.png
+# Other pictures, videos and archives found by add_runs_to_repo.sh
