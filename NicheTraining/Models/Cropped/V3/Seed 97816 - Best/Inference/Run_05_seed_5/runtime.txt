@@ -1,0 +1,7 @@
+run: 5
+seed: 5
+start: 2026-12-10 13:04:08
+end: 2026-12-10 13:04:14
+runtime_seconds: 5.68
+batch_size: 4
+fp16: False

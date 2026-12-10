@@ -62,7 +62,7 @@ import NicheTraining as training
 RUN_MODE = "external"           # "internal" (test/val split), "external" (your new image sets) or "both"
 
 SPLIT = "test"                  # internal split: "test" or "val" (val was used to pick the checkpoint)
-RUN_DIR = "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_Cropped/Seed 61696"
+RUN_DIR = "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesSTD/Seed 62649"
                                 # folder of the training run to evaluate. None = the most recent run; or a
                                 # folder such as r"Nikolajs modeller\Seed 13491" (relative to this script
                                 # or a full path)
@@ -76,11 +76,11 @@ RUN_DIR = "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/Re
 # The script prints the columns it picked, so check that line the first time you run it.
 EXTERNAL_SETS = [
     dict(name="Vores Cropped Reshore Billeder", image_dir="/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Vores Cropped Reshore billeder", csv_path="/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Vores Cropped Reshore billeder/Ratings.csv",
-         file_col=Name, label_col=Rating),
+         file_col=None, label_col=None),
     dict(name="Vores Originale Reshore Billeder", image_dir="/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Vores Originale Reshore billeder", csv_path="/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Vores Originale Reshore billeder/Ratings.csv",
-         file_col=Name, label_col=Rating),
+         file_col=None, label_col=None),
 ]
-COMBINE_EXTERNAL = True         # also evaluate all external sets together as one big set ("Combined")
+COMBINE_EXTERNAL = False         # also evaluate all external sets together as one big set ("Combined")
 
 # --- Repeated runs ---
 N_RUNS = 10

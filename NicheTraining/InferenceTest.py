@@ -51,7 +51,7 @@ import NicheTraining as training
 
 # ----------------------------- Config -----------------------------
 SPLIT = "test"                  # "test" or "val" (val was used to pick the checkpoint, so it is optimistic)
-RUN_DIR = "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesSTD/Seed 96021"
+RUN_DIR = "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesSTD/Seed 62649"
                                 # folder of the training run to evaluate. None = the most recent run; or a
                                 # folder such as r"Nikolajs modeller\Seed 13491" (relative to this script
                                 # or a full path)
@@ -62,7 +62,7 @@ SEEDS = list(range(1, N_RUNS + 1))   # one seed per run, e.g. [13491, 61696, ...
 assert len(SEEDS) == N_RUNS, "SEEDS must contain exactly N_RUNS seeds"
 
 # --- Memory (Jetson) ---
-BATCH_SIZE = 6                  # raise to 2 or 4 if there is memory left (watch tegrastats / jtop)
+BATCH_SIZE = 4                  # raise to 2 or 4 if there is memory left (watch tegrastats / jtop)
 NUM_WORKERS = 0
 USE_FP16 = False                # True = half precision: about half the activation memory and faster on
                                 # Jetson. Compare the metrics with an FP32 run before trusting it.
