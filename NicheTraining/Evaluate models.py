@@ -26,19 +26,33 @@ from torchvision import models, transforms
 # (.pth / .pt / .ckpt). If a directory has several, the one with "best"
 # in its name is used, otherwise the most recently modified.
 MODEL_DIRS = {
-    "model_1": "models/model_1", #1080p
-    "model_2": "models/model_2",
-    "model_3": "models/model_3",
-    "model_4": "models/model_4",
-    "model_5": "models/model_5",
-    "model_6": "models/model_6",
-    "model_7": "models/model_7",
-    "model_8": "models/model_8",
+    "model_1": "models/model_1", #1080p cropped
+    "model_2": "models/model_2", #1080p croppedNorm
+    "model_3": "models/model_3", #1080p OGImagesNorm
+    "model_4": "models/model_4", #1080p OgImagesSTD
+    "model_5": "models/model_5", #cropped
+    "model_6": "models/model_6", #croppedNorm
+    "model_7": "models/model_7", #OGImagesNorm
+    "model_8": "models/model_8", #OGImagesSTD
 }
 
-# Image sets to test every model on (test split + the other sets).
-DATASETS = {
-    "test_split":  "data/test_split",
+# The models were trained on 4 different splits of the same data.
+# Each model may ONLY be tested on the held-out test set of ITS OWN split,
+# because the other splits' images were (partly) seen during its training.
+# Models 1+5 share split 1, 2+6 share split 2, 3+7 share split 3, 4+8 share split 4.
+SPLIT_OF = {
+    "model_1": 1, "model_2": 2, "model_3": 3, "model_4": 4,
+    "model_5": 1, "model_6": 2, "model_7": 3, "model_8": 4,
+}
+TEST_SPLITS = {          # split id -> folder with that split's TEST images
+    1: "data/split_1/test",
+    2: "data/split_2/test",
+    3: "data/split_3/test",
+    4: "data/split_4/test",
+}
+
+# Completely different image sets, safe to test every model on.
+OTHER_DATASETS = {
     "other_set_1": "data/other_1",
     "other_set_2": "data/other_2",
 }
@@ -49,13 +63,34 @@ GROUP_ORDER = ["0", "1-3", "4"]
 
 OUTPUT_FILE = "results.xlsx"
 
-# Must match the preprocessing used in training / validation.
-TRANSFORM = transforms.Compose([
-    transforms.Resize(256),
-    transforms.CenterCrop(224),
-    transforms.ToTensor(),
-    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-])
+# Preprocessing must match what each model saw in training.
+# None = images are used at their original size (no resize).
+# (height, width) = images are resized to exactly that size first.
+RESIZE = {
+    "model_1": None, "model_2": None, "model_3": None, "model_4": None,
+    "model_5": (270, 480), "model_6": (270, 480),
+    "model_7": (270, 480), "model_8": (270, 480),
+}
+
+# Images are already normalized, so Normalize is switched off.
+USE_NORMALIZE = False
+
+# Input channels the models were trained with:
+#   3 = standard ResNet-18; the grayscale image is copied into R, G and B
+#   1 = you replaced conv1 with a 1-channel convolution
+IN_CHANNELS = 3
+NORM_MEAN = [0.485, 0.456, 0.406]   # replace with your own values if you used them
+NORM_STD = [0.229, 0.224, 0.225]
+
+
+def make_transform(resize):
+    steps = []
+    if resize is not None:
+        steps.append(transforms.Resize(resize))   # (height, width)
+    steps.append(transforms.ToTensor())
+    if USE_NORMALIZE:
+        steps.append(transforms.Normalize(NORM_MEAN, NORM_STD))
+    return transforms.Compose(steps)
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 WARMUP_ITERS = 20
@@ -91,6 +126,9 @@ def load_model(directory):
                 break
         obj = {k.replace("module.", "", 1): v for k, v in obj.items()}
         model = models.resnet18(num_classes=NUM_CLASSES)
+        if IN_CHANNELS == 1:
+            model.conv1 = torch.nn.Conv2d(1, 64, kernel_size=7, stride=2,
+                                          padding=3, bias=False)
         model.load_state_dict(obj)
     return model.to(DEVICE).eval()
 
@@ -109,20 +147,22 @@ def list_images(root):
 
 
 @torch.inference_mode()
-def warmup(model):
-    dummy = torch.randn(1, 3, 224, 224, device=DEVICE)
+def warmup(model, size):
+    h, w = size
+    dummy = torch.randn(1, IN_CHANNELS, h, w, device=DEVICE)
     for _ in range(WARMUP_ITERS):
         model(dummy)
     sync()
 
 
 @torch.inference_mode()
-def evaluate(model_name, model, ds_name, items):
+def evaluate(model_name, model, ds_name, items, transform):
     rows = []
     for path, label in items:
         # --- preprocessing (disk read + transforms + move to device) ---
         t0 = time.perf_counter()
-        x = TRANSFORM(Image.open(path).convert("RGB")).unsqueeze(0).to(DEVICE)
+        img = Image.open(path).convert("L" if IN_CHANNELS == 1 else "RGB")
+        x = transform(img).unsqueeze(0).to(DEVICE)
         sync()
         t1 = time.perf_counter()
 
@@ -213,23 +253,36 @@ def build_tables(df):
 
 
 def main():
-    datasets = {name: list_images(p) for name, p in DATASETS.items()}
-    for name, items in datasets.items():
-        print(f"{name}: {len(items)} images")
+    split_items = {s: list_images(p) for s, p in TEST_SPLITS.items()}
+    other_items = {n: list_images(p) for n, p in OTHER_DATASETS.items()}
+    for s, items in split_items.items():
+        print(f"test split {s}: {len(items)} images")
+    for n, items in other_items.items():
+        print(f"{n}: {len(items)} images")
 
     all_rows = []
     for m_name, m_dir in MODEL_DIRS.items():
-        print(f"\nLoading {m_name} from {m_dir}")
+        print(f"\nLoading {m_name} from {m_dir} (trained on split {SPLIT_OF[m_name]})")
+        # own held-out test split (called "test_split" for every model) + the other sets
+        datasets = {"test_split": split_items[SPLIT_OF[m_name]], **other_items}
         model = load_model(m_dir)
-        warmup(model)
+        transform = make_transform(RESIZE[m_name])
+        if RESIZE[m_name] is not None:
+            warm_size = RESIZE[m_name]
+        else:  # original size: use the size of the first image found
+            first = next(iter(datasets.values()))[0][0]
+            w0, h0 = Image.open(first).size
+            warm_size = (h0, w0)
+        warmup(model, warm_size)
         for ds_name, items in datasets.items():
             print(f"  evaluating on {ds_name} ...")
-            all_rows += evaluate(m_name, model, ds_name, items)
+            all_rows += evaluate(m_name, model, ds_name, items, transform)
         del model
         if DEVICE.type == "cuda":
             torch.cuda.empty_cache()
 
     df = pd.DataFrame(all_rows)
+    df.insert(1, "train_split", df["model"].map(SPLIT_OF))
     summary, per_class, per_group, conf, conf_grp = build_tables(df)
 
     with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xw:
