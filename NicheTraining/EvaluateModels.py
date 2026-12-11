@@ -266,7 +266,6 @@ def build_tables(df):
         accuracy_grouped=("group_correct", "mean"),
         mean_inference_ms=("inference_ms", "mean"),
         median_inference_ms=("inference_ms", "median"),
-        p95_inference_ms=("inference_ms", lambda s: s.quantile(0.95)),
         mean_preprocess_ms=("preprocess_ms", "mean"),
     )
     summary["images_per_sec"] = 1000 / summary["mean_inference_ms"]
