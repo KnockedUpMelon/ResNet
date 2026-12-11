@@ -339,12 +339,12 @@ def main():
     summary, per_class, per_group, conf, conf_grp = build_tables(df)
 
     with pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl") as xw:
-        summary.to_excel(xw, "summary", index=False)
-        per_class.to_excel(xw, "per_class", index=False)
-        per_group.to_excel(xw, "per_group", index=False)
-        conf.to_excel(xw, "confusion", index=False)
-        conf_grp.to_excel(xw, "confusion_grp", index=False)
-        df.to_excel(xw, "per_image", index=False)
+        summary.to_excel(xw, sheet_name="summary", index=False)
+        per_class.to_excel(xw, sheet_name="per_class", index=False)
+        per_group.to_excel(xw, sheet_name="per_group", index=False)
+        conf.to_excel(xw, sheet_name="confusion", index=False)
+        conf_grp.to_excel(xw, sheet_name="confusion_grp", index=False)
+        df.to_excel(xw, sheet_name="per_image", index=False)
 
     print("\n", summary.round(3).to_string(index=False))
     print(f"\nAll results saved to {OUTPUT_FILE}")
