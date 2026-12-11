@@ -1,0 +1,17 @@
+  processed 50/289
+  processed 100/289
+  processed 150/289
+  processed 200/289
+  processed 250/289
+  processed 289/289
+
+Images used: 289 (skipped 0)
+Image size(s) seen (H, W): [(1080, 1920)]
+
+MEAN = 0.3842
+STD  = 0.2656
+
+Paste into your training script:
+    transforms.Normalize((0.3842,), (0.2656,))
+
+Saved to mean_std_OGImagesSTD_1080p.json

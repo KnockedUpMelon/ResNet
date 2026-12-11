@@ -1,0 +1,1 @@
+CroppedNorm seed=none | 3 min | Accuracy (groups): 94.82% Balanced recall (groups): 49.85% Quadratic weighted kappa (groups): 0.590 | /home/geo-desktop/Documents/GitHub/ResNet/NicheTraining/Models/1080p/CroppedNorm/Seed 38412

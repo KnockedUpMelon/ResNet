@@ -1,0 +1,3 @@
+set,images,rating_acc,rating_within1,rating_mae,rating_qwk,group_acc,group_mae,group_qwk
+Vores_Cropped_Reshore_Billeder,164,45.73,64.63,1.317,0.364,46.95,0.689,0.348
+Vores_Originale_Reshore_Billeder,164,39.02,59.15,1.524,0.22,39.02,0.823,0.189
