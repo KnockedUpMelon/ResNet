@@ -26,14 +26,14 @@ from torchvision import models, transforms
 # (.pth / .pt / .ckpt). If a directory has several, the one with "best"
 # in its name is used, otherwise the most recently modified.
 MODEL_DIRS = {
-    "model_1": "models/model_1", #1080p cropped
-    "model_2": "models/model_2", #1080p croppedNorm
-    "model_3": "models/model_3", #1080p OGImagesNorm
-    "model_4": "models/model_4", #1080p OgImagesSTD
-    "model_5": "models/model_5", #cropped
-    "model_6": "models/model_6", #croppedNorm
-    "model_7": "models/model_7", #OGImagesNorm
-    "model_8": "models/model_8", #OGImagesSTD
+    "model_1": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_Cropped/Seed 61696", #1080p cropped
+    "model_2": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_CroppedNorm/Seed 83020", #1080p croppedNorm
+    "model_3": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesNorm/Seed 7017", #1080p OGImagesNorm
+    "model_4": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesSTD/Seed 96021", #1080p OgImagesSTD
+    "model_5": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/Cropped/V3/Seed 97816 - Best", #cropped
+    "model_6": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/CroppedNorm/Seed 17691", #croppedNorm
+    "model_7": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesNorm/Seed 62326", #OGImagesNorm
+    "model_8": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesSTD/Seed 62649", #OGImagesSTD
 }
 
 # The models were trained on 4 different splits of the same data.
@@ -45,16 +45,21 @@ SPLIT_OF = {
     "model_5": 1, "model_6": 2, "model_7": 3, "model_8": 4,
 }
 TEST_SPLITS = {          # split id -> folder with that split's TEST images
-    1: "data/split_1/test",
-    2: "data/split_2/test",
-    3: "data/split_3/test",
-    4: "data/split_4/test",
+    1: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Cropped_Dataset/test", #Cropped
+    2: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Cropped_Dataset_Norm/test", #CroppedNorm
+    3: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDataset/test", #OGImagesNorm
+    4: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDatasetNorm/test", #OGImagesSTD
 }
 
 # Completely different image sets, safe to test every model on.
+# Their labels come from a CSV with (at least) a filename column and a label column.
+# The filename may include a subfolder, an extension or neither; matching is done by
+# relative path first, then file name, then file name without extension.
 OTHER_DATASETS = {
-    "other_set_1": "data/other_1",
-    "other_set_2": "data/other_2",
+    "other_set_1": {"images": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Vores Cropped Reshore billeder", "csv": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Vores Cropped Reshore billeder/Ratings.csv",
+                    "file_col": "Name", "label_col": "Rating"},
+    "other_set_2": {"images": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Vores Originale Reshore billeder", "csv": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Vores Originale Reshore billeder/Ratings.csv",
+                    "file_col": "Name", "label_col": "Rating"},
 }
 
 NUM_CLASSES = 5                                   # labels 0,1,2,3,4
@@ -78,7 +83,7 @@ USE_NORMALIZE = False
 # Input channels the models were trained with:
 #   3 = standard ResNet-18; the grayscale image is copied into R, G and B
 #   1 = you replaced conv1 with a 1-channel convolution
-IN_CHANNELS = 3
+IN_CHANNELS = 1
 NORM_MEAN = [0.485, 0.456, 0.406]   # replace with your own values if you used them
 NORM_STD = [0.229, 0.224, 0.225]
 
@@ -125,10 +130,21 @@ def load_model(directory):
                 obj = obj[key]
                 break
         obj = {k.replace("module.", "", 1): v for k, v in obj.items()}
-        model = models.resnet18(num_classes=NUM_CLASSES)
+        model = models.resnet18()
         if IN_CHANNELS == 1:
             model.conv1 = torch.nn.Conv2d(1, 64, kernel_size=7, stride=2,
                                           padding=3, bias=False)
+        # Rebuild the classifier head to match the checkpoint:
+        # "fc.weight" -> plain Linear, "fc.1.weight" -> Sequential(Dropout, Linear)
+        fc_key = next(k for k in obj if k.startswith("fc.") and k.endswith(".weight"))
+        out_features, in_features = obj[fc_key].shape
+        linear = torch.nn.Linear(in_features, out_features)
+        if fc_key == "fc.weight":
+            model.fc = linear
+        else:
+            idx = int(fc_key.split(".")[1])
+            model.fc = torch.nn.Sequential(
+                *[torch.nn.Dropout(0.5) for _ in range(idx)], linear)
         model.load_state_dict(obj)
     return model.to(DEVICE).eval()
 
@@ -143,6 +159,43 @@ def list_images(root):
         for p in sorted(cls_dir.rglob("*")):
             if p.suffix.lower() in IMG_EXTS:
                 items.append((p, label))
+    return items
+
+
+def list_images_csv(images, csv, file_col="filename", label_col="label"):
+    """Return [(path, label)] for a flat/nested image folder labelled by a CSV."""
+    root = Path(images)
+    table = pd.read_csv(csv)
+    for col in (file_col, label_col):
+        if col not in table.columns:
+            raise KeyError(f"Column '{col}' not found in {csv}. Columns: {list(table.columns)}")
+
+    by_rel, by_name, by_stem = {}, {}, {}
+    for p in root.rglob("*"):
+        if p.suffix.lower() in IMG_EXTS:
+            by_rel[p.relative_to(root).as_posix()] = p
+            by_name.setdefault(p.name, p)
+            by_stem.setdefault(p.stem, p)
+
+    items, missing, used = [], [], set()
+    for fname, label in zip(table[file_col].astype(str), table[label_col]):
+        fname = fname.strip().replace("\\", "/")
+        p = (by_rel.get(fname) or by_name.get(Path(fname).name)
+             or by_stem.get(Path(fname).stem))
+        if p is None:
+            missing.append(fname)
+            continue
+        label = int(label)
+        if not 0 <= label < NUM_CLASSES:
+            raise ValueError(f"Label {label} for '{fname}' in {csv} is not in 0..{NUM_CLASSES - 1}")
+        used.add(p)
+        items.append((p, label))
+
+    if missing:
+        print(f"  WARNING {csv}: {len(missing)} CSV rows have no image file, e.g. {missing[:3]}")
+    unlabelled = len(by_rel) - len(used)
+    if unlabelled > 0:
+        print(f"  WARNING {images}: {unlabelled} images are not listed in the CSV and are skipped")
     return items
 
 
@@ -254,7 +307,7 @@ def build_tables(df):
 
 def main():
     split_items = {s: list_images(p) for s, p in TEST_SPLITS.items()}
-    other_items = {n: list_images(p) for n, p in OTHER_DATASETS.items()}
+    other_items = {n: list_images_csv(**cfg) for n, cfg in OTHER_DATASETS.items()}
     for s, items in split_items.items():
         print(f"test split {s}: {len(items)} images")
     for n, items in other_items.items():
