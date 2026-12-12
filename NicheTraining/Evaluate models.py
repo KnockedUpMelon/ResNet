@@ -47,8 +47,8 @@ SPLIT_OF = {
 TEST_SPLITS = {          # split id -> folder with that split's TEST images
     1: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Cropped_Dataset/test", #Cropped
     2: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Cropped_Dataset_Norm/test", #CroppedNorm
-    3: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDataset/test", #OGImagesNorm
-    4: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDatasetNorm/test", #OGImagesSTD
+    3: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDatasetNorm/test", #OGImagesNorm
+    4: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDataset/test" #OGImagesSTD
 }
 
 # Completely different image sets, safe to test every model on.
