@@ -26,14 +26,14 @@ from torchvision import models, transforms
 # (.pth / .pt / .ckpt). If a directory has several, the one with "best"
 # in its name is used, otherwise the most recently modified.
 MODEL_DIRS = {
-    "model_1": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_Cropped/Seed 61696", #1080p cropped
-    "model_2": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_CroppedNorm/Seed 83020", #1080p croppedNorm
-    "model_3": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesNorm/Seed 7017", #1080p OGImagesNorm
-    "model_4": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesSTD/Seed 96021", #1080p OgImagesSTD
-    "model_5": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/Cropped/V3/Seed 97816 - Best", #cropped
-    "model_6": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/CroppedNorm/Seed 17691", #croppedNorm
-    "model_7": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesNorm/Seed 62326", #OGImagesNorm
-    "model_8": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesSTD/Seed 62649", #OGImagesSTD
+    "model_1": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_Cropped/Seed 61696", #1080p_Cropped
+    "model_2": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_CroppedNorm/Seed 83020", #1080p_Cropped_Norm
+    "model_3": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesNorm/Seed 7017", #1080p_Uncropped_Norm
+    "model_4": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesSTD/Seed 96021", #1080p_Uncropped
+    "model_5": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/Cropped/V3/Seed 97816 - Best", # 480p_Cropped
+    "model_6": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/CroppedNorm/Seed 17691", # 480p_Cropped_Norm
+    "model_7": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesNorm/Seed 62326", #480p_Uncropped_Norm
+    "model_8": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesSTD/Seed 62649", # 480p_Uncropped
 }
 
 # The models were trained on 4 different splits of the same data.
@@ -46,9 +46,9 @@ SPLIT_OF = {
 }
 TEST_SPLITS = {          # split id -> folder with that split's TEST images
     1: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Cropped_Dataset/test", #Cropped
-    2: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Cropped_Dataset_Norm/test", #CroppedNorm
-    3: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDatasetNorm/test", #OGImagesNorm
-    4: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDataset/test" #OGImagesSTD
+    2: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Cropped_Dataset_Norm/test", #Cropped_Norm
+    3: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDatasetNorm/test", #Uncropped_Norm
+    4: "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/NicheDataset/test" #Uncropped
 }
 
 # Completely different image sets, safe to test every model on.
