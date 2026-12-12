@@ -1,0 +1,9 @@
+set: Vores_Cropped_Reshore_Billeder
+images: 164
+run: 1
+seed: 1
+start: 2026-12-10 12:35:23
+end: 2026-12-10 12:35:50
+runtime_seconds: 26.41
+batch_size: 1
+fp16: False

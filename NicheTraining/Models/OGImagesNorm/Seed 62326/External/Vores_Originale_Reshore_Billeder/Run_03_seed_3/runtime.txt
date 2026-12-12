@@ -1,0 +1,9 @@
+set: Vores_Originale_Reshore_Billeder
+images: 164
+run: 3
+seed: 3
+start: 2026-12-10 13:58:45
+end: 2026-12-10 13:59:10
+runtime_seconds: 25.17
+batch_size: 1
+fp16: False

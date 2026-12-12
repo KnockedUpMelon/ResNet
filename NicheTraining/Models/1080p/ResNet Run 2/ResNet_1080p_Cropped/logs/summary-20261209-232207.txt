@@ -1,0 +1,1 @@
+Cropped seed=none | 6 min | Accuracy (groups): 91.89% Balanced recall (groups): 96.77% Quadratic weighted kappa (groups): 0.799 | /home/geo-desktop/Documents/GitHub/ResNet/NicheTraining/Models/1080p/Cropped/Seed 43569

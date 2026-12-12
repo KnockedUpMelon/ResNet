@@ -1,0 +1,1 @@
+OGImagesNorm seed=none | 3 min | Accuracy (groups): 93.23% Balanced recall (groups): 68.84% Quadratic weighted kappa (groups): 0.601 | /home/geo-desktop/Documents/GitHub/ResNet/NicheTraining/Models/1080p/OGImagesNorm/Seed 64186
