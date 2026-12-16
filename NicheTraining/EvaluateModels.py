@@ -26,12 +26,21 @@ from torchvision import models, transforms
 # (.pth / .pt / .ckpt). If a directory has several, the one with "best"
 # in its name is used, otherwise the most recently modified.
 MODEL_DIRS = {
+<<<<<<< Updated upstream
     "model_1": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_Cropped/Seed 61696", #1720x1080p_Cropped
     "model_2": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_CroppedNorm/Seed 83020", #1720x1080p_Cropped_Norm
     "model_3": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesNorm/Seed 7017", #1920x1080p_Uncropped_Norm
     "model_4": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesSTD/Seed 96021", #1920x1080p_Uncropped
     "model_5": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/Cropped/V3/Seed 97816 - Best", # 480p_Cropped
     "model_6": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/CroppedNorm/Seed 17691", # 480p_Cropped_Norm
+=======
+    "model_1": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_Cropped/Seed 61696", #1080p_Cropped
+    "model_2": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_CroppedNorm/Seed 83020", #1080p_Cropped_Norm
+    "model_3": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesNorm/Seed 7017", #1080p_Uncropped_Norm
+    "model_4": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesSTD/Seed 96021", #1080p_Uncropped
+    "model_5": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/430x270/STD/Seed 78920", # 430p_Cropped
+    "model_6": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/430x270/Norm/Seed 30014", # 430p_Cropped_Norm
+>>>>>>> Stashed changes
     "model_7": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesNorm/Seed 62326", #480p_Uncropped_Norm
     "model_8": "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/OGImagesSTD/Seed 62649", # 480p_Uncropped
 }
@@ -73,7 +82,7 @@ OUTPUT_FILE = "results.xlsx"
 # (height, width) = images are resized to exactly that size first.
 RESIZE = {
     "model_1": None, "model_2": None, "model_3": None, "model_4": None,
-    "model_5": (270, 480), "model_6": (270, 480),
+    "model_5": (270, 430), "model_6": (270, 430),
     "model_7": (270, 480), "model_8": (270, 480),
 }
 

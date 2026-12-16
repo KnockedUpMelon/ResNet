@@ -34,7 +34,6 @@ import math
 import os
 import random
 import sys
-from tracemalloc import start
 
 # Same OpenMP workaround as in the training script.
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -45,8 +44,6 @@ import torch
 import torchvision.datasets as datasets
 import torchvision.transforms as transforms
 from PIL import Image
-import time
-from datetime import datetime
 
 # Settings, model and statistics come from the training script.
 import NicheTraining as training
@@ -54,10 +51,10 @@ import NicheTraining as training
 
 # ----------------------------- Config -----------------------------
 SPLIT = "test"                  # "test" or "val" (val was used to pick the checkpoint, so it is optimistic)
-RUN_DIR = "/home/jetson342/Documents/GitHub/ResNet/NicheTraining/Models/1080p/ResNet Run 1/ResNet_1080p_OGImagesSTD/Seed 96021"    # folder of the training run to evaluate. None = the most recent run; or a
+RUN_DIR = "Models\\OGImagesNorm\\Seed 62326"    # folder of the training run to evaluate. None = the most recent run; or a
                                 # folder such as r"Nikolajs modeller\Seed 13491" (relative to this script
                                 # or a full path)
-BATCH_SIZE = 6
+BATCH_SIZE = 32
 NUM_WORKERS = 0
 
 # --- Prediction pages (images with predicted vs. true labels) ---
@@ -428,9 +425,6 @@ def predict_files(model, device, paths):
 
 # ----------------------- Main -----------------------
 def main():
-    start_stamp = datetime.now()
-    start = time.perf_counter()
-    print(f"Start: {start_stamp:%Y-%m-%d %H:%M:%S}")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
     print(f"Evaluating the run in: {RUN_DIR}")
@@ -444,16 +438,11 @@ def main():
     labels = np.asarray(ds.targets, dtype=int)     # original ratings 0-4
     res = analyse(predict_probs(model, ds, device))
 
-    elapsed = time.perf_counter() - start
-    print(f"End:   {datetime.now():%Y-%m-%d %H:%M:%S}")
-    print(f"Runtime: {elapsed:.2f} s")
-
     metrics = compute_metrics(res, labels)
     print_report(metrics, len(ds))
     write_csv(ds, labels, res, CSV_PATH)
     save_report(metrics, len(ds), REPORT_PATH)
     show_predictions(ds, labels, res)
-
 
 
 if __name__ == "__main__":

@@ -135,8 +135,8 @@ EXPORT_EPOCH_IMAGES = False  # also save every augmented training image of one e
 RUNS_FOLDER = os.path.join("Models", "FinalConfig")   # None = next to this script, or a folder name relative to this script
  
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "Cropped_Dataset")
-STATS_JSON = os.path.join(BASE_DIR, "mean_std_cropped_fullres.json")
+DATA_DIR = os.path.join(BASE_DIR, "Cropped_Dataset_Norm")
+STATS_JSON = os.path.join(BASE_DIR, "mean_std_cropnorm.json")
 RUN_TAG = f"{TRAIN_CLASSES}_{'aug' if AUGMENT else 'noaug'}"   # appended to output names so runs don't overwrite each other
 CKPT_PATH = os.path.join(BASE_DIR, f"{ARCH}_ft_{RUN_TAG}_best.pt")
 OUT_DIR = BASE_DIR         # main() points this (and CKPT_PATH) at the run's own folder
